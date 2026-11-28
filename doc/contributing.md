@@ -122,8 +122,13 @@ Releases are automated via GitHub Actions. Pushing a version tag triggers the wo
 
 ### Prerequisites
 
-- `AZURE_PAT` — Azure DevOps Personal Access Token with **Marketplace > Manage** scope, stored in GitHub Secrets and exposed to `vsce` as `VSCE_PAT`
-- `OVSX_PAT` — Open VSX access token, stored in GitHub Secrets
+The publishing workflow accepts both tokens as repository secrets or as
+secrets in the GitHub `production` environment. Keep the current repository
+secrets until the next rotation, then move both to `production` and remove the
+repository-level entries.
+
+- `AZURE_PAT` — Azure DevOps Personal Access Token with **Marketplace > Manage** scope, exposed to `vsce` as `VSCE_PAT`
+- `OPEN_VSX_PAT` — Open VSX access token, exposed to `ovsx` as `OVSX_PAT`
 
 ### Steps
 
@@ -139,11 +144,17 @@ git push origin v<VERSION>
 
 ### Release Pipeline
 
-The release workflow (`.github/workflows/release.yml`) runs a 5-job pipeline:
+After the release commit is on `main` and its CI is green, push an unsigned
+`v*` tag matching the version in `package.json`. The
+`production` environment must require reviewers, disable administrator
+bypass, and allow only the `v*` deployment tag policy.
 
-1. **`lint-and-test`** — Runs ESLint, TypeScript typecheck, version consistency validation on tags, webpack build, test compilation, and the VS Code integration test suite.
-2. **`build-wasm`** — Builds mrbc WASM from source (Emscripten + Ruby).
-3. **`build`** (matrix ×7) — Runs `npm ci` on each OS to compile native BLE bindings, then `vsce package --target <platform>` to create platform-specific VSIXs:
+The release workflow (`.github/workflows/release.yml`) runs a 6-job pipeline:
+
+1. **`validate`** — Checks the tag, version, main ancestry, and production approval policy.
+2. **`lint-and-test`** — Runs ESLint, TypeScript typecheck, webpack build, test compilation, and the VS Code integration test suite.
+3. **`build-wasm`** — Builds mrbc WASM from source (Emscripten + Ruby).
+4. **`build`** (matrix ×7) — Runs `npm ci` on each OS to compile native BLE bindings, then `vsce package --target <platform>` to create platform-specific VSIXs:
    - `darwin-arm64` (macOS Apple Silicon)
    - `darwin-x64` (macOS Intel)
    - `win32-x64` (Windows x64)
@@ -151,13 +162,23 @@ The release workflow (`.github/workflows/release.yml`) runs a 5-job pipeline:
    - `linux-x64` (Linux x64)
    - `linux-arm64` (Linux ARM64)
    - `linux-armhf` (Linux ARM hard-float, best-effort cross-build)
-4. **`validate-vsix`** — Checks archive integrity, metadata, the extension entry point, and WASM assets before approval. It checks the native binding's binary format for every target except armhf; it does not verify binding architecture or loadability.
-5. **`publish`** — Downloads all VSIXs and publishes to:
+5. **`validate-vsix`** — Checks archive integrity, metadata, the extension entry point, and WASM assets before approval. It checks the native binding's binary format for every target except armhf; it does not verify binding architecture or loadability.
+6. **`publish`** — After approval, rechecks the policy and automatically publishes to:
    - **VS Code Marketplace** (`vsce publish --packagePath vsix/*.vsix`)
    - **Open VSX** (per-file loop)
-   - **GitHub Release** (all verified VSIX files attached)
+   - **GitHub Release** (all verified VSIX files attached; refuses to modify any existing Release for the tag)
 
 Marketplace/Open VSX publish failures are non-fatal warnings. If validation and attestation succeed, the GitHub Release is still created so VSIX files are available for manual download.
+
+Use **Re-run all jobs** to retry store warnings. The store steps run before
+the existing GitHub Release blocks the final step; check the individual
+store results in the run summary.
+
+If the GitHub Release for the tag is still a draft, delete the draft even if
+it already contains some assets. Keep the Git tag and use **Re-run failed jobs**.
+If the Release is already published, do not modify it or rerun the failed
+publication job. Verify the release assets and any published checksums. If
+the Release is broken, publish a new patch version.
 
 Packaging and publishing share the versions in `.github/publish-tools/package-lock.json`.
 To update them, run `npm install --save-exact --ignore-scripts --prefix .github/publish-tools @vscode/vsce@<version> ovsx@<version>` and commit both manifests.
@@ -178,15 +199,8 @@ End users do not need to be aware of the platform-specific packaging. VS Code Ma
 
 See [Build System — Platform-Specific VSIX Packaging](build-system.md#platform-specific-vsix-packaging) for technical details.
 
-### Manual Release (if needed)
-
-After packaging the VSIX, export `VSCE_PAT` for Marketplace publishing and
-`OVSX_PAT` for Open VSX publishing in your shell.
-
-```bash
-.github/publish-tools/node_modules/.bin/vsce publish --packagePath *.vsix
-.github/publish-tools/node_modules/.bin/ovsx publish <file>.vsix
-```
+Local VSIX builds are for verification, not for publishing around the
+production gate.
 
 ## Adding a New Board
 
