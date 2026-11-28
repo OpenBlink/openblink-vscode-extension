@@ -6,7 +6,7 @@ fail() {
   exit 1
 }
 
-if [[ "${1:-}" != --publish-check ]]; then
+if [[ "${1:-}" != --publish-check && "${1:-}" != --environment-only ]]; then
   [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/tags/v* ]] ||
     fail "Expected a v* tag push"
   jq -es 'length == 1 and .[0].deleted == false' "$GITHUB_EVENT_PATH" >/dev/null ||

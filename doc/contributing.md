@@ -158,12 +158,16 @@ The release workflow (`.github/workflows/release.yml`) runs a 6-job pipeline:
    - `linux-arm64` (Linux ARM64)
    - `linux-armhf` (Linux ARM hard-float, best-effort cross-build)
 5. **`validate-vsix`** — Checks archive integrity, metadata, the extension entry point, and WASM assets before approval. It checks the native binding's binary format for every target except armhf; it does not verify binding architecture or loadability.
-6. **`publish`** — After approval, rechecks the policy, refuses to proceed if a GitHub Release already exists for the tag, and automatically publishes to:
+6. **`publish`** — After approval, rechecks the policy and automatically publishes to:
    - **VS Code Marketplace** (`vsce publish --packagePath vsix/*.vsix`)
    - **Open VSX** (per-file loop)
-   - **GitHub Release** (all verified VSIX files attached)
+   - **GitHub Release** (all verified VSIX files attached; refuses to modify any existing Release for the tag)
 
 Marketplace/Open VSX publish failures are non-fatal warnings. If validation and attestation succeed, the GitHub Release is still created so VSIX files are available for manual download.
+
+Use **Re-run all jobs** to retry store warnings. The store steps run before
+the existing GitHub Release blocks the final step; check the individual
+store results in the run summary.
 
 If an interrupted run left a GitHub Release, verify that it is an unpublished
 draft for the same tag and contains none of the expected VSIX files. Delete
