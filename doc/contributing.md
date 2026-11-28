@@ -122,7 +122,10 @@ Releases are automated via GitHub Actions. Pushing a version tag triggers the wo
 
 ### Prerequisites
 
-Store both tokens only as secrets in the GitHub `production` environment, not as repository secrets:
+The publishing workflow accepts both tokens as repository secrets or as
+secrets in the GitHub `production` environment. Keep the current repository
+secrets until the next rotation, then move both to `production` and remove the
+repository-level entries.
 
 - `AZURE_PAT` — Azure DevOps Personal Access Token with **Marketplace > Manage** scope, exposed to `vsce` as `VSCE_PAT`
 - `OPEN_VSX_PAT` — Open VSX access token, exposed to `ovsx` as `OVSX_PAT`
@@ -196,9 +199,8 @@ End users do not need to be aware of the platform-specific packaging. VS Code Ma
 
 See [Build System — Platform-Specific VSIX Packaging](build-system.md#platform-specific-vsix-packaging) for technical details.
 
-Configure `AZURE_PAT` and `OPEN_VSX_PAT` as secrets of the `production`
-environment, not as repository-wide secrets. Local VSIX builds are for
-verification, not for publishing around the production gate.
+Local VSIX builds are for verification, not for publishing around the
+production gate.
 
 ## Adding a New Board
 
