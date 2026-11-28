@@ -169,9 +169,11 @@ Use **Re-run all jobs** to retry store warnings. The store steps run before
 the existing GitHub Release blocks the final step; check the individual
 store results in the run summary.
 
-If an interrupted run left a GitHub Release, verify that it is an unpublished
-draft for the same tag and contains none of the expected VSIX files. Delete
-only that draft, keeping the Git tag, then use **Re-run failed jobs**.
+If the GitHub Release for the tag is still a draft, delete the draft even if
+it already contains some assets. Keep the Git tag and use **Re-run failed jobs**.
+If the Release is already published, do not modify it or rerun the failed
+publication job. Verify the release assets and any published checksums. If
+the Release is broken, publish a new patch version.
 
 Packaging and publishing share the versions in `.github/publish-tools/package-lock.json`.
 To update them, run `npm install --save-exact --ignore-scripts --prefix .github/publish-tools @vscode/vsce@<version> ovsx@<version>` and commit both manifests.
