@@ -139,11 +139,17 @@ git push origin v<VERSION>
 
 ### Release Pipeline
 
-The release workflow (`.github/workflows/release.yml`) runs a 5-job pipeline:
+After the release commit is on `main` and its CI is green, push an unsigned
+`v*` tag matching the version in `package.json`. The
+`production` environment must require reviewers, disable administrator
+bypass, and allow only the `v*` deployment tag policy.
 
-1. **`lint-and-test`** — Runs ESLint, TypeScript typecheck, version consistency validation on tags, webpack build, test compilation, and the VS Code integration test suite.
-2. **`build-wasm`** — Builds mrbc WASM from source (Emscripten + Ruby).
-3. **`build`** (matrix ×7) — Runs `npm ci` on each OS to compile native BLE bindings, then `vsce package --target <platform>` to create platform-specific VSIXs:
+The release workflow (`.github/workflows/release.yml`) runs a 6-job pipeline:
+
+1. **`validate`** — Checks the tag, version, main ancestry, and production approval policy.
+2. **`lint-and-test`** — Runs ESLint, TypeScript typecheck, webpack build, test compilation, and the VS Code integration test suite.
+3. **`build-wasm`** — Builds mrbc WASM from source (Emscripten + Ruby).
+4. **`build`** (matrix ×7) — Runs `npm ci` on each OS to compile native BLE bindings, then `vsce package --target <platform>` to create platform-specific VSIXs:
    - `darwin-arm64` (macOS Apple Silicon)
    - `darwin-x64` (macOS Intel)
    - `win32-x64` (Windows x64)
@@ -151,8 +157,8 @@ The release workflow (`.github/workflows/release.yml`) runs a 5-job pipeline:
    - `linux-x64` (Linux x64)
    - `linux-arm64` (Linux ARM64)
    - `linux-armhf` (Linux ARM hard-float, best-effort cross-build)
-4. **`validate-vsix`** — Checks archive integrity, metadata, the extension entry point, and WASM assets before approval. It checks the native binding's binary format for every target except armhf; it does not verify binding architecture or loadability.
-5. **`publish`** — Downloads all VSIXs and publishes to:
+5. **`validate-vsix`** — Checks archive integrity, metadata, the extension entry point, and WASM assets before approval. It checks the native binding's binary format for every target except armhf; it does not verify binding architecture or loadability.
+6. **`publish`** — After approval, rechecks the policy, refuses to proceed if a GitHub Release already exists for the tag, and automatically publishes to:
    - **VS Code Marketplace** (`vsce publish --packagePath vsix/*.vsix`)
    - **Open VSX** (per-file loop)
    - **GitHub Release** (all verified VSIX files attached)
@@ -178,15 +184,9 @@ End users do not need to be aware of the platform-specific packaging. VS Code Ma
 
 See [Build System — Platform-Specific VSIX Packaging](build-system.md#platform-specific-vsix-packaging) for technical details.
 
-### Manual Release (if needed)
-
-After packaging the VSIX, export `VSCE_PAT` for Marketplace publishing and
-`OVSX_PAT` for Open VSX publishing in your shell.
-
-```bash
-.github/publish-tools/node_modules/.bin/vsce publish --packagePath *.vsix
-.github/publish-tools/node_modules/.bin/ovsx publish <file>.vsix
-```
+Configure `AZURE_PAT` and `OPEN_VSX_PAT` as secrets of the `production`
+environment, not as repository-wide secrets. Local VSIX builds are for
+verification, not for publishing around the production gate.
 
 ## Adding a New Board
 
