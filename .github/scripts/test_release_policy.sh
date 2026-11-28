@@ -73,8 +73,10 @@ POLICIES='[{"branch_policies":[{"type":"tag","name":"v*"}]},{"branch_policies":[
   reject 'only the v* tag policy' bash "$validator" --publish-check
 POLICIES='null' reject 'only the v* tag policy' bash "$validator" --publish-check
 bash "$validator" --publish-check
-RELEASES='[[{"tag_name":"v1.2.3","draft":false}]]' +  bash "$validator" --environment-only
-ENVIRONMENT="$(jq -c '.can_admins_bypass = true' <<< "$ENVIRONMENT")" +  reject 'disallow administrator bypass' bash "$validator" --environment-only
+RELEASES='[[{"tag_name":"v1.2.3","draft":false}]]' \
+  bash "$validator" --environment-only
+ENVIRONMENT="$(jq -c '.can_admins_bypass = true' <<< "$ENVIRONMENT")" \
+  reject 'disallow administrator bypass' bash "$validator" --environment-only
 RELEASES='[[],[{"tag_name":"v1.2.3","draft":false}]]' \
   reject 'no existing Release' bash "$validator" --publish-check
 RELEASES='[[{"tag_name":"v1.2.3","draft":true}]]' \
