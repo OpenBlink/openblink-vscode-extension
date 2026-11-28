@@ -165,6 +165,10 @@ The release workflow (`.github/workflows/release.yml`) runs a 6-job pipeline:
 
 Marketplace/Open VSX publish failures are non-fatal warnings. If validation and attestation succeed, the GitHub Release is still created so VSIX files are available for manual download.
 
+If an interrupted run left a GitHub Release, verify that it is an unpublished
+draft for the same tag and contains none of the expected VSIX files. Delete
+only that draft, keeping the Git tag, then use **Re-run failed jobs**.
+
 Packaging and publishing share the versions in `.github/publish-tools/package-lock.json`.
 To update them, run `npm install --save-exact --ignore-scripts --prefix .github/publish-tools @vscode/vsce@<version> ovsx@<version>` and commit both manifests.
 
