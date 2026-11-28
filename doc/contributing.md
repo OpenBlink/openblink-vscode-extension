@@ -122,8 +122,10 @@ Releases are automated via GitHub Actions. Pushing a version tag triggers the wo
 
 ### Prerequisites
 
-- `AZURE_PAT` — Azure DevOps Personal Access Token with **Marketplace > Manage** scope, stored in GitHub Secrets and exposed to `vsce` as `VSCE_PAT`
-- `OPEN_VSX_PAT` — Open VSX access token, stored in the `production` environment and exposed to `ovsx` as `OVSX_PAT`
+Store both tokens only as secrets in the GitHub `production` environment, not as repository secrets:
+
+- `AZURE_PAT` — Azure DevOps Personal Access Token with **Marketplace > Manage** scope, exposed to `vsce` as `VSCE_PAT`
+- `OPEN_VSX_PAT` — Open VSX access token, exposed to `ovsx` as `OVSX_PAT`
 
 ### Steps
 
