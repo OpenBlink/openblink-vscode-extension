@@ -17,6 +17,13 @@ import { resolveContainedFile } from './mcp-paths';
 /** @brief Outcome of a build-and-blink cycle. */
 export interface BuildResult { success: boolean; error?: string; diagnostics?: string[]; }
 
+interface BuildOptions { silent?: boolean; workspaceRoot?: string; coalesceSave?: boolean; }
+
+const activeBuilds = new WeakMap<ExtensionState, {
+  key: string;
+  pending?: ReturnType<typeof Promise.withResolvers<BuildResult>>;
+}>();
+
 function reportMissingSource(sourceUri: vscode.Uri): BuildResult {
   const file = sourceUri.fsPath;
   const error = l10n.t('Source file not found: {0}', file);
@@ -33,19 +40,32 @@ function reportMissingSource(sourceUri: vscode.Uri): BuildResult {
   return { success: false, error };
 }
 
-export async function buildAndBlink(state: ExtensionState, sourceUri: vscode.Uri, options?: { silent?: boolean; workspaceRoot?: string }): Promise<BuildResult> {
+export async function buildAndBlink(state: ExtensionState, sourceUri: vscode.Uri, options?: BuildOptions): Promise<BuildResult> {
+  const key = sourceUri.toString();
   if (state.isBuilding) {
+    const build = activeBuilds.get(state);
+    if (options?.coalesceSave && build?.key === key) {
+      build.pending ??= Promise.withResolvers<BuildResult>();
+      return build.pending.promise;
+    }
     ui.log('[SYSTEM] Build already in progress, skipping.');
     if (!options?.silent) {
       vscode.window.showWarningMessage(l10n.t('Build already in progress'));
     }
     return { success: false, error: 'Build already in progress' };
   }
+  const build: NonNullable<ReturnType<typeof activeBuilds.get>> = { key };
+  activeBuilds.set(state, build);
   state.isBuilding = true;
   try {
     return await buildAndBlinkInner(state, sourceUri, options?.workspaceRoot);
   } finally {
+    activeBuilds.delete(state);
     state.isBuilding = false;
+    if (build.pending) {
+      const { resolve, reject } = build.pending;
+      void buildAndBlink(state, sourceUri, { silent: true, coalesceSave: true }).then(resolve, reject);
+    }
   }
 }
 

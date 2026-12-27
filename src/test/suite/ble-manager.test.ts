@@ -9,6 +9,23 @@ import { BleManager } from '../../ble-manager';
 import { BLE_CONSTANTS } from '../../types';
 
 suite('BLE scanning', () => {
+  test('cancels adapter initialization immediately on disposal', async () => {
+    const adapter = Object.assign(new EventEmitter(), {
+      state: 'unknown' as const,
+      initialized: false,
+      scanning: false,
+      async startScanningAsync() { this.scanning = true; },
+      async stopScanningAsync() { this.scanning = false; },
+    });
+    const manager = new BleManager(() => adapter);
+    const scan = manager.startScan();
+    assert.strictEqual(adapter.listenerCount('stateChange'), 1);
+    await manager.dispose();
+    assert.strictEqual(adapter.listenerCount('stateChange'), 0);
+    await scan;
+    assert.strictEqual(adapter.scanning, false);
+  });
+
   test('stops an active scan and does not restart after disposal', async () => {
     const adapter = Object.assign(new EventEmitter(), {
       state: 'poweredOn' as const,
@@ -85,6 +102,61 @@ suite('BLE scanning', () => {
 });
 
 suite('BLE connection ownership', () => {
+  test('runs one heartbeat per connection and ignores settlement from an old connection', async () => {
+    const adapter = Object.assign(new EventEmitter(), {
+      state: 'poweredOn' as const, initialized: true, scanning: false,
+      startScanningAsync: async () => {}, stopScanningAsync: async () => {},
+    });
+    const make = (id: string) => {
+      const result = Promise.withResolvers<Buffer>();
+      let reads = 0;
+      const device = Object.assign(new EventEmitter(), {
+        id, advertisement: { localName: id }, mtu: 23, state: 'disconnected',
+        async connectAsync() { this.state = 'connected'; },
+        async disconnectAsync() { this.state = 'disconnected'; },
+        async discoverSomeServicesAndCharacteristicsAsync() {
+          return { characteristics: [
+            Object.assign(new EventEmitter(), { uuid: BLE_CONSTANTS.OPENBLINK_CONSOLE_CHARACTERISTIC_UUID, subscribeAsync: async () => {} }),
+            { uuid: BLE_CONSTANTS.OPENBLINK_PROGRAM_CHARACTERISTIC_UUID },
+            { uuid: BLE_CONSTANTS.OPENBLINK_MTU_CHARACTERISTIC_UUID, readAsync: async () => { reads++; return result.promise; } },
+          ] };
+        },
+      });
+      return { device, result, reads: () => reads };
+    };
+    const old = make('old');
+    const fresh = make('fresh');
+    const manager = new BleManager(() => adapter);
+    const heartbeat = () => (manager as unknown as { sendHeartbeat(): Promise<void> }).sendHeartbeat();
+    const logs: string[] = [];
+    manager.onLog(line => logs.push(line));
+    try {
+      await manager.startScan();
+      adapter.emit('discover', old.device);
+      adapter.emit('discover', fresh.device);
+      await manager.connectById(old.device.id);
+      const first = heartbeat();
+      await heartbeat();
+      assert.strictEqual(old.reads(), 1);
+      await manager.disconnect();
+      await manager.connectById(fresh.device.id);
+      const second = heartbeat();
+      old.result.reject(new Error('stale heartbeat'));
+      await first;
+      await heartbeat();
+      assert.strictEqual(fresh.reads(), 1);
+      assert.ok(!logs.some(line => line.includes('stale heartbeat')));
+      fresh.result.resolve(Buffer.alloc(0));
+      await second;
+      await heartbeat();
+      assert.strictEqual(fresh.reads(), 2);
+    } finally {
+      old.result.resolve(Buffer.alloc(0));
+      fresh.result.resolve(Buffer.alloc(0));
+      await manager.dispose();
+    }
+  });
+
   for (const reconnect of [false, true]) {
     test(reconnect ? 'manual connect releases a superseded automatic reconnect'
       : 'superseded discovery cannot disconnect or overwrite the new connection', async () => {

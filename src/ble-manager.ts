@@ -131,6 +131,8 @@ export class BleManager {
   private negotiatedMtuCharacteristic: NobleCharacteristic | null = null;
   /** @brief Heartbeat timer for BLE keep-alive. */
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private heartbeatInFlight: number | undefined;
+  private readonly adapterInit = new AbortController();
   /** @brief Currently connected peripheral, or null if disconnected. */
   private currentDevice: NoblePeripheral | null = null;
   private pendingDevice: NoblePeripheral | null = null;
@@ -285,6 +287,8 @@ export class BleManager {
    * @throws Error if Bluetooth initialization times out or the adapter is off.
    */
   private async ensureAdapterReady(): Promise<void> {
+    const { signal } = this.adapterInit;
+    signal.throwIfAborted();
     const noble = this.getAdapter();
     this.log(`[BLE] Noble state: ${noble.state}`);
 
@@ -293,7 +297,7 @@ export class BleManager {
     this.log(`[BLE] Waiting for Bluetooth adapter initialization...`);
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => {
-        noble.removeListener('stateChange', stateHandler);
+        cleanup();
         this.log(`[BLE] Bluetooth init timeout. Current state: ${noble.state}`);
         this.log(`[BLE] Troubleshooting: Check Bluetooth is enabled in System Settings.`);
         this.log(`[BLE] On macOS: System Settings > Privacy & Security > Bluetooth`);
@@ -304,22 +308,29 @@ export class BleManager {
       const stateHandler = (state: string) => {
         this.log(`[BLE] Bluetooth state changed: ${state}`);
         if (state === 'poweredOn') {
-          clearTimeout(timeout);
-          noble.removeListener('stateChange', stateHandler);
+          cleanup();
           resolve();
         } else if (state === 'poweredOff') {
-          clearTimeout(timeout);
-          noble.removeListener('stateChange', stateHandler);
+          cleanup();
           reject(new Error(l10n.t('Bluetooth is powered off')));
         }
       };
+      const cancel = () => {
+        cleanup();
+        reject(signal.reason);
+      };
+      const cleanup = () => {
+        clearTimeout(timeout);
+        noble.removeListener('stateChange', stateHandler);
+        signal.removeEventListener('abort', cancel);
+      };
 
+      signal.addEventListener('abort', cancel, { once: true });
       noble.on('stateChange', stateHandler);
 
       // Check again in case state changed between our check and listener registration
       if (noble.state === 'poweredOn') {
-        clearTimeout(timeout);
-        noble.removeListener('stateChange', stateHandler);
+        cleanup();
         resolve();
       }
     });
@@ -337,7 +348,12 @@ export class BleManager {
   async startScan(): Promise<void> {
     if (this._isScanning || this.isDisposed()) { return; }
 
-    await this.ensureAdapterReady();
+    try {
+      await this.ensureAdapterReady();
+    } catch (error) {
+      if (this.isDisposed()) { return; }
+      throw error;
+    }
     if (this._isScanning || this.isDisposed()) { return; }
 
     const noble = this.getAdapter();
@@ -684,10 +700,15 @@ export class BleManager {
     if (!this.negotiatedMtuCharacteristic) {
       return;
     }
+    const epoch = this.connectionEpoch;
+    if (this.heartbeatInFlight === epoch) { return; }
+    this.heartbeatInFlight = epoch;
     try {
       await this.negotiatedMtuCharacteristic.readAsync();
     } catch (error) {
-      this.log(`[BLE] Heartbeat failed: ${errorMessage(error)}`);
+      if (epoch === this.connectionEpoch) { this.log(`[BLE] Heartbeat failed: ${errorMessage(error)}`); }
+    } finally {
+      if (this.heartbeatInFlight === epoch) { this.heartbeatInFlight = undefined; }
     }
   }
 
@@ -853,6 +874,7 @@ export class BleManager {
   async dispose(): Promise<void> {
     this.stopKeepAlive();
     this.transition('disposed');
+    this.adapterInit.abort();
     // Invalidate any in-flight connection attempt so it cannot start a
     // keep-alive timer after disposal.
     this.connectionEpoch++;

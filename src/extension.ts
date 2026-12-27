@@ -17,6 +17,7 @@ import { buildAndBlink } from './build-pipeline';
 import { handleMcpBuildTrigger, handleMcpCommand } from './mcp-command-handlers';
 import { installMcpToWorkspace, showMcpConfigSnippet } from './mcp-config-installer';
 import { registerCommands } from './commands';
+import { ManualSaveMarkers } from './manual-save';
 
 /**
  * @brief Control characters stripped from device console output (all except
@@ -308,25 +309,27 @@ export function activate(context: vscode.ExtensionContext) {
   //
   // onWillSaveTextDocument fires *before* the save and exposes the
   // save reason (Manual vs AfterDelay/FocusOut).  We record manual
-  // saves in state.pendingManualSave and check it in onDidSaveTextDocument.
+  // saves by URI and check the marker in onDidSaveTextDocument.
+  const pendingManualSaves = new ManualSaveMarkers();
   context.subscriptions.push(
+    pendingManualSaves,
     vscode.workspace.onWillSaveTextDocument((e) => {
+      if (!e.document.fileName.endsWith('.rb')) { return; }
+      const key = e.document.uri.toString();
       if (e.reason === vscode.TextDocumentSaveReason.Manual) {
-        const key = e.document.uri.toString();
-        state.pendingManualSave.add(key);
-        // Safety: remove stale entry if onDidSaveTextDocument never fires
-        // (e.g. save fails due to a disk error).
-        setTimeout(() => { state.pendingManualSave.delete(key); }, 5000);
+        pendingManualSaves.mark(key);
+      } else {
+        pendingManualSaves.take(key);
       }
     }),
     vscode.workspace.onDidSaveTextDocument(async (document) => {
       const key = document.uri.toString();
-      if (!state.pendingManualSave.delete(key)) { return; }
+      if (!pendingManualSaves.take(key)) { return; }
       if (!document.fileName.endsWith('.rb')) { return; }
       const activeDoc = vscode.window.activeTextEditor?.document;
       if (!activeDoc || activeDoc.uri.toString() !== key) { return; }
       try {
-        await buildAndBlink(state, document.uri, { silent: true });
+        await buildAndBlink(state, document.uri, { silent: true, coalesceSave: true });
       } catch (error) {
         const msg = errorMessage(error);
         ui.log(`[SYSTEM] Build error: ${msg}`);

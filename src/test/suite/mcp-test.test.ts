@@ -45,7 +45,7 @@ suite('MCP configuration', () => {
   });
 });
 
-async function waitForCommand(dir: string, exclude?: string): Promise<{ requestId: string }> {
+async function waitForCommand(dir: string, exclude?: string): Promise<{ requestId: string; expiresAt: number }> {
   for (let attempt = 0; attempt < 100; attempt++) {
     const filename = (await fs.readdir(dir)).find(name => /^command-scan_[a-f0-9-]+\.json$/.test(name)
       && name !== `command-${exclude}.json`);
@@ -189,6 +189,7 @@ suite('MCP IPC', () => {
       await entered.promise;
       const second = scan(secondClient);
       const secondCommand = await waitForCommand(ipc);
+      assert.ok(secondCommand.expiresAt > Date.now() + 8000, 'scan expiry includes the queue wait');
       assert.strictEqual(events.length, 1);
       await delay(5600);
       release.resolve();
@@ -203,6 +204,64 @@ suite('MCP IPC', () => {
       await bridge.flushAll();
       for (const subscription of subscriptions) { subscription.dispose(); }
       await Promise.all([firstClient.close(), secondClient.close()]);
+    }
+  });
+
+  test('drops expired startup and queued requests and reclaims old IPC artifacts', async () => {
+    const ipc = join(dir, 'ipc');
+    await fs.mkdir(ipc);
+    const subscriptions: { dispose(): void }[] = [];
+    const dispatched: string[] = [];
+    const release = Promise.withResolvers<void>();
+    const claimed = Promise.withResolvers<void>();
+    const stop = spawn(process.execPath, ['-e', ''], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+    const deadPid = stop.pid;
+    await once(stop, 'exit');
+    assert.ok(deadPid);
+    const oldFiles = ['command-result-scan_abcdef.json', 'result-build_abcd.json', `command-scan_abe.json.processing.${deadPid}`];
+    const preserved = [`trigger-build_fff.json.processing.${process.pid}`, 'result-build_aaa.json', 'unrelated.json'];
+    for (const name of [...oldFiles, ...preserved]) {
+      const file = join(ipc, name);
+      await fs.writeFile(file, '{}');
+      if (name !== 'result-build_aaa.json') { await fs.utimes(file, new Date(0), new Date(0)); }
+    }
+    const request = async (kind: 'trigger' | 'command', requestId: string, expiresAt?: number) => {
+      await fs.writeFile(join(ipc, `${kind}-${requestId}.json`), JSON.stringify({ requestId, expiresAt }));
+    };
+    await request('trigger', 'build_abc', Date.now() - 1000);
+    await request('command', 'scan_eee');
+    bridge.onBuildTrigger(async (_file, id) => { dispatched.push(id); });
+    bridge.onCommand(async ({ requestId }) => {
+      dispatched.push(requestId);
+      if (requestId === 'scan_aaa') {
+        claimed.resolve();
+        await release.promise;
+      }
+    });
+    try {
+      bridge.initialize({ storageUri: vscode.Uri.file(dir), subscriptions } as vscode.ExtensionContext);
+      await request('command', 'scan_aaa', Date.now() + 20_000);
+      await Promise.race([claimed.promise, delay(2000).then(() => assert.fail('Fresh request not dispatched'))]);
+      const expiry = Date.now() + 50;
+      await request('command', 'scan_bbb', expiry);
+      await delay(80);
+      release.resolve();
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const files = await fs.readdir(ipc);
+        if (!files.some(name => oldFiles.includes(name) || /^(?:command|trigger)-(?:scan_(?:eee|aaa|bbb)|build_abc)\.json/.test(name))) {
+          assert.deepStrictEqual(dispatched, ['scan_aaa']);
+          assert.ok(preserved.every(name => files.includes(name)));
+          await bridge.flushAll();
+          assert.ok(!(await fs.readdir(ipc)).includes('result-build_abc.json'));
+          return;
+        }
+        await delay(20);
+      }
+      assert.fail('Expired requests or orphaned files remained');
+    } finally {
+      release.resolve();
+      await bridge.flushAll();
+      for (const subscription of subscriptions) { subscription.dispose(); }
     }
   });
 

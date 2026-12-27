@@ -63,25 +63,40 @@ export function log(message: string): void {
 // ============================================================================
 
 /** @brief Get the maximum number of lines retained in the console output ring buffer from settings. */
-function getMaxConsoleBuffer(): number { return getConsoleBufferSize(); }
+function getMaxConsoleBuffer(): number {
+  const size = getConsoleBufferSize();
+  return Number.isFinite(size) ? Math.min(1000, Math.max(1, Math.floor(size))) : 100;
+}
+
+const MAX_CONSOLE_LINE_BYTES = 4 * 1024;
+const MAX_CONSOLE_BUFFER_BYTES = 256 * 1024;
 
 /** @brief Ring buffer for [DEVICE] console output lines, exposed to MCP server via file IPC. */
-const consoleBuffer: string[] = [];
+const consoleBuffer: Array<{ line: string; bytes: number }> = [];
+let consoleBufferBytes = 0;
 
 /**
  * @brief Append a line to the in-memory console ring buffer.
  *
- * When the buffer exceeds {@link MAX_CONSOLE_BUFFER} lines, the oldest
- * entries are discarded.  The MCP bridge reads this buffer via
+ * When the buffer exceeds its line or byte budget, the oldest entries
+ * are discarded. The MCP bridge reads this buffer via
  * {@link getConsoleLog} to write it to the IPC file.
  *
  * @param line  A single console output line (without trailing newline).
  */
 export function appendConsoleLog(line: string): void {
-  consoleBuffer.push(line);
+  const prefix = line.slice(0, MAX_CONSOLE_LINE_BYTES);
+  const encoded = Buffer.from(prefix);
+  let length = Math.min(encoded.length, MAX_CONSOLE_LINE_BYTES);
+  while (length < encoded.length && (encoded[length] & 0xc0) === 0x80) { length--; }
+  const retained = encoded.toString('utf8', 0, length);
+  const bytes = length + 1;
+  consoleBuffer.push({ line: retained, bytes });
+  consoleBufferBytes += bytes;
   const maxBuffer = getMaxConsoleBuffer();
-  if (consoleBuffer.length > maxBuffer) {
-    consoleBuffer.splice(0, consoleBuffer.length - maxBuffer);
+  while (consoleBuffer.length > maxBuffer || consoleBufferBytes > MAX_CONSOLE_BUFFER_BYTES) {
+    const removed = consoleBuffer.shift();
+    if (removed) { consoleBufferBytes -= removed.bytes; }
   }
 }
 
@@ -91,7 +106,7 @@ export function appendConsoleLog(line: string): void {
  *          the configured buffer size).
  */
 export function getConsoleLog(): string[] {
-  return [...consoleBuffer];
+  return consoleBuffer.map(entry => entry.line);
 }
 
 // ============================================================================
