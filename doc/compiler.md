@@ -4,7 +4,7 @@ This document describes how the mruby bytecode compiler (mrbc) works within the 
 
 ## Overview
 
-The extension uses Emscripten 7.0.1 to build mrbc (mruby 4.1.1, with the Prism parser) for WebAssembly in the Node.js extension host. The MODULARIZE pattern provides safe, isolated module instances without `eval()`.
+The extension uses Emscripten 7.0.5 to build mrbc (mruby 4.1.1, with the Prism parser) for WebAssembly in the Node.js extension host. The MODULARIZE pattern provides safe, isolated module instances without `eval()`.
 
 Compiled output uses the **RITE0400** bytecode format, which requires devices running mruby/c release4.0.0 or later; older mruby/c VMs reject it with a bytecode version mismatch. mrbc is invoked with `--remove-lv`, which strips the LVAR section (local variable names) to shrink the BLE payload; mruby/c never reads that section, so execution is unaffected.
 
