@@ -38,6 +38,4 @@ export class ExtensionState {
   currentSlot = 2;
   /** @brief Guard flag to prevent overlapping build-and-blink operations. */
   isBuilding = false;
-  /** @brief URIs of files being saved manually (not by auto-save). */
-  readonly pendingManualSave = new Set<string>();
 }

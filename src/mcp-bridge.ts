@@ -140,6 +140,64 @@ export interface McpBuildStatus {
 
 /** @brief Name of the IPC subdirectory created inside the extension workspaceStorage. */
 const IPC_DIR = 'ipc';
+const LEGACY_REQUEST_TTL = 120_000;
+const IPC_ARTIFACT_TTL = 5 * 60_000;
+const IPC_CLEANUP_INTERVAL = 60_000;
+let stopIpcCleanup: (() => void) | undefined;
+
+function isProcessAlive(pid: number): boolean {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) { return true; }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+function startIpcCleanup(): void {
+  if (stopIpcCleanup) { return; }
+  const dir = ensureDir();
+  if (!dir) { return; }
+  let stopped = false;
+  let running = false;
+  const sweep = async () => {
+    if (stopped || running) { return; }
+    running = true;
+    try {
+      const cutoff = Date.now() - IPC_ARTIFACT_TTL;
+      for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+        if (stopped) { return; }
+        if (!entry.isFile()) { continue; }
+        const claim = /^(?:command|trigger)-[a-z]+_[a-f0-9-]+\.json\.processing\.([1-9]\d*)$/.exec(entry.name);
+        const result = /^(?:command-result|result)-[a-z]+_[a-f0-9-]+\.json$/.test(entry.name);
+        if (!result && !claim) { continue; }
+        const file = path.join(dir, entry.name);
+        try {
+          if ((await fs.promises.lstat(file)).mtimeMs <= cutoff && !stopped &&
+              (!claim || !isProcessAlive(Number(claim[1])))) {
+            await fs.promises.unlink(file);
+          }
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            log(`[MCP] Cannot clean up ${entry.name}: ${errorMessage(error)}`);
+          }
+        }
+      }
+    } catch (error) {
+      log(`[MCP] Cannot clean up IPC files: ${errorMessage(error)}`);
+    } finally {
+      running = false;
+    }
+  };
+  const timer = setInterval(() => { void sweep(); }, IPC_CLEANUP_INTERVAL);
+  stopIpcCleanup = () => {
+    stopped = true;
+    clearInterval(timer);
+    stopIpcCleanup = undefined;
+  };
+  void sweep();
+}
 
 /**
  * @brief Absolute path to the IPC directory, resolved during {@link initialize}.
@@ -532,11 +590,13 @@ export function setEnabled(value: boolean): void {
     triggerWatcher = undefined;
     commandWatcher?.dispose();
     commandWatcher = undefined;
+    stopIpcCleanup?.();
   } else if (!wasEnabled && enabled) {
     // Re-enable: bring up watchers and seed the status file so the MCP
     // server has a fresh snapshot to read.
     startTriggerWatcher();
     startCommandWatcher();
+    startIpcCleanup();
     statusThrottler.schedule();
     flushBuildStatus();
   }
@@ -866,8 +926,13 @@ function watchRequests<T extends { requestId: string }>(
         return;
       }
       try {
-        const request = JSON.parse(await fs.promises.readFile(claimed, 'utf-8')) as T | null;
-        if (request?.requestId === requestId && markRequestHandled(requestId)) {
+        const request = JSON.parse(await fs.promises.readFile(claimed, 'utf-8')) as (T & { expiresAt?: number; timestamp?: string }) | null;
+        const expiresAt = request?.expiresAt === undefined && typeof request?.timestamp === 'string'
+          ? Date.parse(request.timestamp) + LEGACY_REQUEST_TTL
+          : request?.expiresAt;
+        if (!disposed && enabled && request?.requestId === requestId &&
+            typeof expiresAt === 'number' && Number.isSafeInteger(expiresAt) && expiresAt > Date.now() &&
+            markRequestHandled(requestId)) {
           await dispatch(request);
         }
       } catch (error) {
@@ -1046,6 +1111,7 @@ export function initialize(context: vscode.ExtensionContext): void {
   } else if (enabled) {
     startTriggerWatcher();
     startCommandWatcher();
+    startIpcCleanup();
     // Seed status.json and build-status.json so the MCP server can
     // immediately read a consistent snapshot on first connection.
     statusThrottler.schedule();
@@ -1063,6 +1129,7 @@ export function initialize(context: vscode.ExtensionContext): void {
       triggerWatcher = undefined;
       commandWatcher?.dispose();
       commandWatcher = undefined;
+      stopIpcCleanup?.();
       statusThrottler.dispose();
       consoleThrottler.dispose();
     },

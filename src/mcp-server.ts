@@ -403,7 +403,7 @@ async function exchangeRequest<T extends { requestId: string }>(
   const { requestId } = request;
   const requestPath = path.join(dir, `${kind}-${requestId}.json`);
   const resultKind = kind === 'command' ? 'command-result' : 'result';
-  if (!writeJsonFile(requestPath, request)) { return false; }
+  if (!writeJsonFile(requestPath, { ...request, expiresAt: Date.now() + (queueTimeout ?? timeout) })) { return false; }
   try {
     return await pollForResult(path.join(dir, `${resultKind}-${requestId}.json`), schema,
       timeout, interval, requestId, cancelled, queueTimeout === undefined ? undefined : { requestPath, timeout: queueTimeout });

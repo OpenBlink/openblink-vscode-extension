@@ -86,6 +86,22 @@ suite('UI Manager Test Suite', () => {
       const fresh = getConsoleLog();
       assert.notStrictEqual(fresh[fresh.length - 1], 'mutated');
     });
+
+    test('bounds each line and the whole buffer in UTF-8 bytes', () => {
+      const line = 'a'.repeat(4095) + '😀'.repeat(3000);
+      appendConsoleLog('');
+      assert.strictEqual(getConsoleLog().at(-1), '');
+      appendConsoleLog(line);
+      assert.strictEqual(getConsoleLog().at(-1), 'a'.repeat(4095));
+      const full = '😀'.repeat(1024);
+      for (let i = 0; i < 100; i++) {
+        appendConsoleLog(full + i);
+      }
+      const log = getConsoleLog();
+      assert.strictEqual(log.length, 63);
+      assert.ok(log.every(value => value === full));
+      assert.ok(Buffer.byteLength(log.join('\n') + '\n') <= 256 * 1024);
+    });
   });
 
   suite('metrics history', () => {
