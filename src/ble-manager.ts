@@ -478,6 +478,10 @@ export class BleManager {
       this.reconnectTimer = null;
     }
     const epoch = ++this.connectionEpoch;
+    const superseded = this.pendingDevice;
+    this.pendingDevice = null;
+    this.currentDevice = null;
+    if (superseded) { void this.disconnectDevice(superseded); }
     this.userInitiatedDisconnect = false;
     this.reconnectAttempts = 0;
 

@@ -14,7 +14,7 @@ import { buildAndBlink } from './build-pipeline';
 import { errorMessage } from './error-utils';
 import { resolveContainedFile } from './mcp-paths';
 
-export async function handleMcpBuildTrigger(state: ExtensionState, filePath: string, requestId: string): Promise<void> {
+export async function handleMcpBuildTrigger(state: ExtensionState, filePath: string, requestId: string, workspaceRoot: string): Promise<void> {
     const startTime = Date.now();
     const summary = path.basename(filePath);
     ui.log(`[MCP] build_and_blink received: ${summary} (${requestId})`);
@@ -26,7 +26,7 @@ export async function handleMcpBuildTrigger(state: ExtensionState, filePath: str
 
     try {
       const sourceUri = vscode.Uri.file(filePath);
-      const buildResult = await buildAndBlink(state, sourceUri, { silent: true, requestId });
+      const buildResult = await buildAndBlink(state, sourceUri, { silent: true, workspaceRoot });
       const durationMs = Date.now() - startTime;
 
       // Write build result for MCP server to consume

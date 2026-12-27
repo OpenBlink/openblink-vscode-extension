@@ -85,60 +85,77 @@ suite('BLE scanning', () => {
 });
 
 suite('BLE connection ownership', () => {
-  test('superseded discovery cannot disconnect or overwrite the new connection', async () => {
-    const adapter = Object.assign(new EventEmitter(), {
-      state: 'poweredOn' as const, initialized: true, scanning: false,
-      startScanningAsync: async () => {}, stopScanningAsync: async () => {},
-    });
-    const makeDevice = (id: string, mtu: number, waitForDiscovery?: () => Promise<void>) => {
-      const consoleChar = Object.assign(new EventEmitter(), {
-        uuid: BLE_CONSTANTS.OPENBLINK_CONSOLE_CHARACTERISTIC_UUID,
-        subscribeAsync: async () => {},
+  for (const reconnect of [false, true]) {
+    test(reconnect ? 'manual connect releases a superseded automatic reconnect'
+      : 'superseded discovery cannot disconnect or overwrite the new connection', async () => {
+      const adapter = Object.assign(new EventEmitter(), {
+        state: 'poweredOn' as const, initialized: true, scanning: false,
+        startScanningAsync: async () => {}, stopScanningAsync: async () => {},
       });
-      const program = { uuid: BLE_CONSTANTS.OPENBLINK_PROGRAM_CHARACTERISTIC_UUID };
-      const mtuChar = {
-        uuid: BLE_CONSTANTS.OPENBLINK_MTU_CHARACTERISTIC_UUID,
-        readAsync: async () => Buffer.from([mtu, 0]),
+      const makeDevice = (id: string, mtu: number, waitForDiscovery?: () => Promise<void>) => {
+        const consoleChar = Object.assign(new EventEmitter(), {
+          uuid: BLE_CONSTANTS.OPENBLINK_CONSOLE_CHARACTERISTIC_UUID,
+          subscribeAsync: async () => {},
+        });
+        const program = { uuid: BLE_CONSTANTS.OPENBLINK_PROGRAM_CHARACTERISTIC_UUID };
+        const mtuChar = {
+          uuid: BLE_CONSTANTS.OPENBLINK_MTU_CHARACTERISTIC_UUID,
+          readAsync: async () => Buffer.from([mtu, 0]),
+        };
+        const emitter = new EventEmitter();
+        return Object.assign(emitter, {
+          id, mtu, advertisement: { localName: id }, state: 'disconnected', program, consoleChar,
+          async connectAsync() { this.state = 'connected'; },
+          async disconnectAsync() { this.state = 'disconnected'; emitter.emit('disconnect'); },
+          async discoverSomeServicesAndCharacteristicsAsync() {
+            await waitForDiscovery?.();
+            return { characteristics: [consoleChar, program, mtuChar] };
+          },
+        });
       };
-      const emitter = new EventEmitter();
-      return Object.assign(emitter, {
-        id, mtu, advertisement: { localName: id }, state: 'disconnected', program, consoleChar,
-        async connectAsync() { this.state = 'connected'; },
-        async disconnectAsync() { this.state = 'disconnected'; emitter.emit('disconnect'); },
-        async discoverSomeServicesAndCharacteristicsAsync() {
-          await waitForDiscovery?.();
-          return { characteristics: [consoleChar, program, mtuChar] };
-        },
+      const reachedDiscovery = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      let discoveries = 0;
+      const old = makeDevice('old', 23, async () => {
+        if (reconnect && ++discoveries === 1) { return; }
+        reachedDiscovery.resolve();
+        await release.promise;
       });
-    };
-    const reachedDiscovery = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const old = makeDevice('old', 23, async () => {
-      reachedDiscovery.resolve();
-      await release.promise;
+      const fresh = makeDevice('fresh', 64, async () => {
+        if (reconnect) {
+          release.resolve();
+          assert.strictEqual(old.state, 'disconnected');
+        }
+      });
+      const manager = new BleManager(() => adapter);
+      try {
+        await manager.startScan();
+        adapter.emit('discover', old);
+        adapter.emit('discover', fresh);
+        let stale: Promise<void> | undefined;
+        if (reconnect) {
+          await manager.connectById(old.id);
+          await old.disconnectAsync();
+          assert.strictEqual(manager.connectionState, 'reconnecting');
+        } else {
+          stale = assert.rejects(manager.connectById(old.id), /superseded/);
+        }
+        await reachedDiscovery.promise;
+        if (!reconnect) { await manager.disconnect(); }
+        await manager.connectById(fresh.id);
+        release.resolve();
+        await stale;
+        assert.strictEqual(fresh.state, 'connected');
+        assert.strictEqual(manager.deviceId, fresh.id);
+        assert.strictEqual(manager.negotiatedMTU, 61);
+        assert.strictEqual(manager.getProgramCharacteristic(), fresh.program);
+        assert.strictEqual(old.consoleChar.listenerCount('data'), 0);
+        assert.strictEqual(old.listenerCount('disconnect'), 0);
+        assert.strictEqual(fresh.consoleChar.listenerCount('data'), 1);
+      } finally {
+        release.resolve();
+        await manager.dispose();
+      }
     });
-    const fresh = makeDevice('fresh', 64);
-    const manager = new BleManager(() => adapter);
-    try {
-      await manager.startScan();
-      adapter.emit('discover', old);
-      adapter.emit('discover', fresh);
-      const stale = assert.rejects(manager.connectById(old.id), /superseded/);
-      await reachedDiscovery.promise;
-      await manager.disconnect();
-      await manager.connectById(fresh.id);
-      release.resolve();
-      await stale;
-      assert.strictEqual(fresh.state, 'connected');
-      assert.strictEqual(manager.deviceId, fresh.id);
-      assert.strictEqual(manager.negotiatedMTU, 61);
-      assert.strictEqual(manager.getProgramCharacteristic(), fresh.program);
-      assert.strictEqual(old.consoleChar.listenerCount('data'), 0);
-      assert.strictEqual(old.listenerCount('disconnect'), 0);
-      assert.strictEqual(fresh.consoleChar.listenerCount('data'), 1);
-    } finally {
-      release.resolve();
-      await manager.dispose();
-    }
-  });
+  }
 });

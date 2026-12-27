@@ -51,7 +51,6 @@ import * as vscode from 'vscode';
 import { ConnectionState, MetricsData, MetricsStats, getMcpStatusDebounce, getMcpConsoleDebounce } from './types';
 import { getConsoleLog, log } from './ui-manager';
 import { errorMessage } from './error-utils';
-import { resolveContainedFile } from './mcp-paths';
 
 // ============================================================================
 // Command Types
@@ -469,7 +468,7 @@ let triggerWatcher: FallbackWatcher | undefined;
 let commandWatcher: FallbackWatcher | undefined;
 
 /** @brief Callback invoked when a build trigger is detected. */
-let onTriggerCallback: ((filePath: string, requestId: string) => Promise<void>) | undefined;
+let onTriggerCallback: ((filePath: string, requestId: string, workspaceRoot: string) => Promise<void>) | undefined;
 
 /** @brief Callback invoked when a device command is detected. */
 let onCommandCallback: ((command: McpCommand) => Promise<void>) | undefined;
@@ -796,7 +795,7 @@ export interface McpBuildTrigger {
  * @brief Register the callback for build requests.
  * @param callback  Async function receiving the resolved file path and request ID.
  */
-export function onBuildTrigger(callback: (filePath: string, requestId: string) => Promise<void>): void {
+export function onBuildTrigger(callback: (filePath: string, requestId: string, workspaceRoot: string) => Promise<void>): void {
   onTriggerCallback = callback;
 }
 
@@ -822,8 +821,7 @@ function startTriggerWatcher(): void {
         ?? vscode.workspace.getConfiguration('openblink').get<string>('sourceFile')
         ?? 'app.rb';
       const root = ws.uri.fsPath;
-      const filePath = resolveContainedFile(root, path.join(root, sourceFile));
-      await onTriggerCallback(filePath, trigger.requestId);
+      await onTriggerCallback(path.join(root, sourceFile), trigger.requestId, root);
     } catch (error) {
       writeBuildResult({ requestId: trigger.requestId, success: false, error: errorMessage(error) });
     }

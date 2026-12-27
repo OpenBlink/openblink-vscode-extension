@@ -344,6 +344,8 @@ function writeJsonFile<T>(filePath: string, data: T): boolean {
  *     extension) are ignored.
  *   - Cancellation is evaluated *before* each sleep and again *after*, so
  *     a cancel request is observed within one poll interval.
+ *   - For queued scans, the execution timeout begins when the bridge claims
+ *     the request by renaming its file.
  */
 async function pollForResult<T extends { requestId: string }>(
   resultPath: string,
@@ -352,18 +354,24 @@ async function pollForResult<T extends { requestId: string }>(
   pollInterval: number,
   requestId: string,
   isCancelled?: () => boolean,
+  queue?: { requestPath: string; timeout: number },
 ): Promise<T | null> {
   debug(`pollForResult: waiting for ${requestId} at ${path.basename(resultPath)} (timeout=${timeout}ms, interval=${pollInterval}ms)`);
   const start = Date.now();
+  let deadline = start + (queue?.timeout ?? timeout);
   let iterations = 0;
   let sawForeignResult = false;
-  while (!transportClosed && Date.now() - start < timeout) {
+  while (!transportClosed && Date.now() < deadline) {
     if (isCancelled?.()) {
       debug(`pollForResult: cancelled (${requestId})`);
       return null;
     }
     await new Promise(resolve => setTimeout(resolve, pollInterval));
     if (transportClosed || isCancelled?.()) { return null; }
+    if (queue && !fs.existsSync(queue.requestPath)) {
+      deadline = Date.now() + timeout;
+      queue = undefined;
+    }
     iterations++;
     const result = readJsonFile(resultPath, schema);
     if (result) {
@@ -377,7 +385,7 @@ async function pollForResult<T extends { requestId: string }>(
       }
     }
   }
-  debug(`pollForResult: TIMEOUT ${requestId} after ${timeout}ms (${iterations} polls, foreignResult=${sawForeignResult})`);
+  debug(`pollForResult: TIMEOUT ${requestId} after ${Date.now() - start}ms (${iterations} polls, foreignResult=${sawForeignResult})`);
   return null;
 }
 
@@ -389,6 +397,7 @@ async function exchangeRequest<T extends { requestId: string }>(
   timeout: number,
   interval: number,
   cancelled?: () => boolean,
+  queueTimeout?: number,
 ): Promise<T | null | false> {
   if (transportClosed || cancelled?.()) { return null; }
   const { requestId } = request;
@@ -397,7 +406,7 @@ async function exchangeRequest<T extends { requestId: string }>(
   if (!writeJsonFile(requestPath, request)) { return false; }
   try {
     return await pollForResult(path.join(dir, `${resultKind}-${requestId}.json`), schema,
-      timeout, interval, requestId, cancelled);
+      timeout, interval, requestId, cancelled, queueTimeout === undefined ? undefined : { requestPath, timeout: queueTimeout });
   } finally {
     try { fs.unlinkSync(requestPath); } catch { /* already claimed */ }
   }
@@ -528,8 +537,8 @@ async function performScan(
     timestamp: new Date().toISOString(),
   };
 
-  return exchangeCommand(dir, command, scanTimeoutMs + 5000, 200,
-    () => isOperationCancelled(requestId));
+  return exchangeRequest(dir, 'command', command, commandResultSchema, scanTimeoutMs + 5000, 200,
+    () => isOperationCancelled(requestId), 35_000);
 }
 
 // ============================================================================

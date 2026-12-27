@@ -16,8 +16,11 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { parse } from 'jsonc-parser';
 import * as vscode from 'vscode';
 import * as bridge from '../../mcp-bridge';
+import { ExtensionState } from '../../extension-state';
+import { handleMcpBuildTrigger } from '../../mcp-command-handlers';
 import { prepareMcpConfig } from '../../mcp-config-installer';
 import { resolveContainedFile } from '../../mcp-paths';
+import { McpStatusTreeProvider } from '../../ui-manager';
 
 suite('MCP configuration', () => {
   const entry = { type: 'stdio' as const, command: 'node', args: ['server.js'], env: {} };
@@ -73,7 +76,7 @@ suite('MCP file containment', () => {
       const outside = join(dir, 'outside.rb');
       await fs.writeFile(inside, 'puts 1');
       await fs.writeFile(outside, 'puts 2');
-      assert.strictEqual(resolveContainedFile(root, inside), await fs.realpath(inside));
+      assert.strictEqual(await fs.realpath(resolveContainedFile(root, inside)), await fs.realpath(inside));
       assert.throws(() => resolveContainedFile(root, join(root, 'missing.rb')), /ENOENT/);
       assert.throws(() => resolveContainedFile(root, outside), /outside the allowed directory/);
 
@@ -173,6 +176,8 @@ suite('MCP IPC', () => {
       if (events.length === 1) {
         entered.resolve();
         await release.promise;
+      } else {
+        await delay(3000);
       }
       events.push(`end:${id}`);
       bridge.writeCommandResult({ requestId: id, success: true, devices: [] });
@@ -185,6 +190,7 @@ suite('MCP IPC', () => {
       const second = scan(secondClient);
       const secondCommand = await waitForCommand(ipc);
       assert.strictEqual(events.length, 1);
+      await delay(5600);
       release.resolve();
       for (const result of await Promise.all([first, second])) {
         assert.deepStrictEqual(result.structuredContent, { success: true, devices: [] });
@@ -197,6 +203,36 @@ suite('MCP IPC', () => {
       await bridge.flushAll();
       for (const subscription of subscriptions) { subscription.dispose(); }
       await Promise.all([firstClient.close(), secondClient.close()]);
+    }
+  });
+
+  test('replaces stale build diagnostics and writes the result for missing MCP source', async () => {
+    const subscriptions: { dispose(): void }[] = [];
+    bridge.initialize({ storageUri: vscode.Uri.file(dir), subscriptions } as vscode.ExtensionContext);
+    const file = join(dir, 'missing.rb');
+    const requestId = 'build_deadbeef';
+    try {
+      bridge.writeBuildDiagnostics({
+        timestamp: new Date().toISOString(),
+        file: join(dir, 'stale.rb'),
+        success: false,
+        errors: [{ line: 1, column: 2, message: 'stale', severity: 'error' }],
+      });
+      const state = { isBuilding: false, mcpStatusProvider: new McpStatusTreeProvider() } as ExtensionState;
+      await handleMcpBuildTrigger(state, file, requestId, dir);
+      await bridge.flushAll();
+      const ipc = join(dir, 'ipc');
+      const result = JSON.parse(await fs.readFile(join(ipc, `result-${requestId}.json`), 'utf8'));
+      assert.strictEqual(result.requestId, requestId);
+      assert.strictEqual(result.success, false);
+      assert.match(result.error, /Source file not found/);
+      const diagnostics = JSON.parse(await fs.readFile(join(ipc, 'build-diagnostics.json'), 'utf8'));
+      assert.strictEqual(diagnostics.file, file);
+      assert.deepStrictEqual(diagnostics.errors, [
+        { line: 0, column: 0, message: result.error, severity: 'error', code: 'FILE_NOT_FOUND' },
+      ]);
+    } finally {
+      for (const subscription of subscriptions) { subscription.dispose(); }
     }
   });
 
