@@ -181,7 +181,7 @@ export function parseDiagnostics(
   source?: string,
 ): vscode.Diagnostic[] {
   const diagnostics: vscode.Diagnostic[] = [];
-  const sourceLines = source?.split('\n');
+  const sourceLines = source?.split(/\r?\n/);
   const byteLines = new Map<number, Buffer>();
 
   for (const line of errorOutput.split(/\r?\n/)) {
@@ -204,7 +204,8 @@ export function parseDiagnostics(
 
       const character = sourceLine?.codePointAt(colNum);
       const width = character !== undefined && character > 0xffff ? 2 : 1;
-      const range = new vscode.Range(lineNum, colNum, lineNum, colNum + width);
+      const endCol = Math.min(colNum + width, sourceLine?.length ?? Infinity);
+      const range = new vscode.Range(lineNum, colNum, lineNum, endCol);
       const severity = /^(?:(?:syntax|generator) )?warning(?:[:,]|$)/i.test(message)
         ? vscode.DiagnosticSeverity.Warning
         : vscode.DiagnosticSeverity.Error;

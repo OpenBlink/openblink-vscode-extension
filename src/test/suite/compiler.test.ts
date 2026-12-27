@@ -84,6 +84,13 @@ suite('Compiler Test Suite', () => {
       assert.strictEqual(error.severity, vscode.DiagnosticSeverity.Error);
     });
 
+    test('keeps Prism end-of-line diagnostic ranges within CRLF source lines', () => {
+      const sourceLine = 'puts("é"';
+      const output = 'temp_input.rb:1:11: syntax error, unexpected end-of-input; expected a `)` to close the arguments';
+      const [diagnostic] = parseDiagnostics(output, uri, `${sourceLine}\r\n`);
+      assert.deepStrictEqual(diagnostic.range, new vscode.Range(0, sourceLine.length, 0, sourceLine.length));
+    });
+
     test('should return no diagnostics for empty output', () => {
       assert.deepStrictEqual(parseDiagnostics('', uri), []);
     });
