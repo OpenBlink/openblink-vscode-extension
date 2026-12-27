@@ -12,11 +12,28 @@ import * as mcpBridge from './mcp-bridge';
 import { MetricsData } from './types';
 import { ExtensionState } from './extension-state';
 import { errorMessage } from './error-utils';
+import { resolveContainedFile } from './mcp-paths';
 
 /** @brief Outcome of a build-and-blink cycle. */
 export interface BuildResult { success: boolean; error?: string; diagnostics?: string[]; }
 
-export async function buildAndBlink(state: ExtensionState, sourceUri: vscode.Uri, options?: { silent?: boolean; requestId?: string }): Promise<BuildResult> {
+function reportMissingSource(sourceUri: vscode.Uri): BuildResult {
+  const file = sourceUri.fsPath;
+  const error = l10n.t('Source file not found: {0}', file);
+  ui.clearDiagnostics(sourceUri);
+  void vscode.window.showErrorMessage(error);
+  mcpBridge.updateBuildResult(false, error);
+  mcpBridge.writeBuildDiagnostics({
+    timestamp: new Date().toISOString(),
+    file,
+    success: false,
+    errors: [{ line: 0, column: 0, message: error, severity: 'error', code: 'FILE_NOT_FOUND' }],
+    suggestions: ['Ensure the file exists in the workspace', 'Check the file path configuration'],
+  });
+  return { success: false, error };
+}
+
+export async function buildAndBlink(state: ExtensionState, sourceUri: vscode.Uri, options?: { silent?: boolean; workspaceRoot?: string }): Promise<BuildResult> {
   if (state.isBuilding) {
     ui.log('[SYSTEM] Build already in progress, skipping.');
     if (!options?.silent) {
@@ -26,7 +43,7 @@ export async function buildAndBlink(state: ExtensionState, sourceUri: vscode.Uri
   }
   state.isBuilding = true;
   try {
-    return await buildAndBlinkInner(state, sourceUri, options);
+    return await buildAndBlinkInner(state, sourceUri, options?.workspaceRoot);
   } finally {
     state.isBuilding = false;
   }
@@ -42,37 +59,33 @@ export async function buildAndBlink(state: ExtensionState, sourceUri: vscode.Uri
  *
  * @param state      Shared extension state.
  * @param sourceUri  URI of the Ruby source file to compile.
- * @param options    Optional settings including requestId for MCP tracking.
+ * @param workspaceRoot Canonical containment boundary for MCP builds.
  */
 async function buildAndBlinkInner(
   state: ExtensionState,
   sourceUri: vscode.Uri,
-  _options?: { requestId?: string }
+  workspaceRoot?: string
 ): Promise<{ success: boolean; error?: string; diagnostics?: string[] }> {
   const filePath = sourceUri.fsPath;
   const errors: Array<{ line: number; column: number; message: string; severity: 'error' | 'warning'; code?: string }> = [];
+  let readUri = sourceUri;
 
+  if (workspaceRoot) {
+    try {
+      readUri = vscode.Uri.file(resolveContainedFile(workspaceRoot, filePath));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') { throw error; }
+      return reportMissingSource(sourceUri);
+    }
+  }
   try {
-    await vscode.workspace.fs.stat(sourceUri);
+    await vscode.workspace.fs.stat(readUri);
   } catch {
-    const errorMsg = l10n.t('Source file not found: {0}', filePath);
-    vscode.window.showErrorMessage(errorMsg);
-    mcpBridge.updateBuildResult(false, errorMsg);
-
-    // Write diagnostics for MCP
-    mcpBridge.writeBuildDiagnostics({
-      timestamp: new Date().toISOString(),
-      file: filePath,
-      success: false,
-      errors: [{ line: 0, column: 0, message: errorMsg, severity: 'error', code: 'FILE_NOT_FOUND' }],
-      suggestions: ['Ensure the file exists in the workspace', 'Check the file path configuration'],
-    });
-
-    return { success: false, error: errorMsg };
+    return reportMissingSource(sourceUri);
   }
 
   // Read source
-  const fileContent = await vscode.workspace.fs.readFile(sourceUri);
+  const fileContent = await vscode.workspace.fs.readFile(readUri);
   const rubyCode = new TextDecoder().decode(fileContent);
 
   // Compile

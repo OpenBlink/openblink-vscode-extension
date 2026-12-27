@@ -193,10 +193,10 @@ the user's workspace tree.
   build-status.json      ← Extension writes: isBuilding, queueLength, lastBuild details
   build-diagnostics.json ← Extension writes: detailed error info, line numbers, suggestions
   openblink-console.log  ← Extension writes (throttled 2s): last 100 device log lines
-  trigger.json           → MCP server writes: build request (with requestId, timestamp, type)
-  command.json           → MCP server writes: device commands (scan, connect, disconnect, reset, validate, cancel)
-  result.json            ← Extension writes: build outcome (compileTime, transferTime, programSize, compiledWithoutTransfer)
-  command-result.json    ← Extension writes: command outcomes (devices list, connection info)
+  trigger-<id>.json        → MCP server writes: build request (with requestId, timestamp, type)
+  command-<id>.json        → MCP server writes: device commands (scan, connect, disconnect, reset, validate, cancel)
+  result-<id>.json         ← Extension writes: build outcome (compileTime, transferTime, programSize, compiledWithoutTransfer)
+  command-result-<id>.json ← Extension writes: command outcomes (devices list, connection info)
 ```
 
 All JSON files are written atomically via a `.tmp` sibling + `rename`
@@ -204,8 +204,8 @@ so the reader never sees a partially-written file.
 
 ### IPC Flow
 
-1. **Build Flow**: MCP writes `trigger.json` → Extension detects → Compiles → Writes `result.json`
-2. **Command Flow**: MCP writes `command.json` → Extension detects → Executes → Writes `command-result.json`
+1. **Build Flow**: MCP writes `trigger-<id>.json` → Extension claims → Compiles → Writes `result-<id>.json`
+2. **Command Flow**: MCP writes `command-<id>.json` → Extension claims → Executes → Writes `command-result-<id>.json`
 3. **Status Flow**: Extension detects changes → Throttled write to `status.json`
 4. **Diagnostics**: Extension writes detailed build info to `build-diagnostics.json` on failure
 

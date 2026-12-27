@@ -175,7 +175,7 @@ export function activate(context: vscode.ExtensionContext) {
   // writes a `trigger.json` file.
   // NOTE: Must be registered BEFORE initialize() so that any existing
   // trigger.json at startup is not consumed without being processed.
-  mcpBridge.onBuildTrigger((filePath, requestId) => handleMcpBuildTrigger(state, filePath, requestId));
+  mcpBridge.onBuildTrigger((filePath, requestId, workspaceRoot) => handleMcpBuildTrigger(state, filePath, requestId, workspaceRoot));
   mcpBridge.onCommand((command) => handleMcpCommand(state, command));
 
   mcpBridge.initialize(context);

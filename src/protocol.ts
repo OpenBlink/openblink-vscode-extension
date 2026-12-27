@@ -106,8 +106,8 @@ export async function sendFirmware(
   if (slot !== 1 && slot !== 2) {
     throw new Error(`Invalid slot number: ${slot}. Must be 1 or 2`);
   }
-  if (negotiatedMTU <= BLE_CONSTANTS.DATA_HEADER_SIZE) {
-    throw new Error(`Negotiated MTU (${negotiatedMTU}) is too small; must be greater than DATA_HEADER_SIZE (${BLE_CONSTANTS.DATA_HEADER_SIZE})`);
+  if (!Number.isSafeInteger(negotiatedMTU) || negotiatedMTU < BLE_CONSTANTS.MIN_USABLE_MTU) {
+    throw new Error(`Negotiated MTU (${negotiatedMTU}) must be an integer of at least ${BLE_CONSTANTS.MIN_USABLE_MTU} writable bytes`);
   }
   // -----------------------------------------------------------------------
   const crc16 = crc16_reflect(0xd175, 0xffff, mrbContent);

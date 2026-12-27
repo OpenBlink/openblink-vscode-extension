@@ -133,6 +133,9 @@ export class BleManager {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   /** @brief Currently connected peripheral, or null if disconnected. */
   private currentDevice: NoblePeripheral | null = null;
+  private pendingDevice: NoblePeripheral | null = null;
+  private readonly disconnectingDevices = new Map<NoblePeripheral, Promise<void>>();
+  private removeDisconnectListener: (() => void) | null = null;
   /** @brief Current connection lifecycle phase (internal state machine). */
   private phase: ConnectionPhase = 'disconnected';
   /** @brief Number of reconnection attempts performed so far. */
@@ -255,6 +258,8 @@ export class BleManager {
    * @param clearDevice  Also drop the current peripheral reference.
    */
   private cleanupConnection(clearDevice: boolean): void {
+    this.removeDisconnectListener?.();
+    this.removeDisconnectListener = null;
     this.removeConsoleListener();
     this.programCharacteristic = null;
     this.consoleCharacteristic = null;
@@ -330,10 +335,10 @@ export class BleManager {
    * @throws Error if Bluetooth initialization times out or the adapter is off.
    */
   async startScan(): Promise<void> {
-    if (this._isScanning) { return; }
+    if (this._isScanning || this.isDisposed()) { return; }
 
     await this.ensureAdapterReady();
-    if (this._isScanning) { return; }
+    if (this._isScanning || this.isDisposed()) { return; }
 
     const noble = this.getAdapter();
 
@@ -343,6 +348,7 @@ export class BleManager {
     this._discoveredDevices.clear();
     this._isScanning = true;
     this._onScanningStateChanged.fire(true);
+    if (this.isDisposed()) { return; }
     this.log(`[BLE] Bluetooth adapter ready. ${l10n.t('Starting device search...')}`);
 
     const discoverHandler = (peripheral: Peripheral) => {
@@ -371,6 +377,10 @@ export class BleManager {
       throw error;
     }
 
+    if (this.isDisposed()) {
+      try { await noble.stopScanningAsync(); } catch { /* ignore */ }
+      return;
+    }
     if (this.discoverHandler !== discoverHandler) { return; }
     this.scanTimer = setTimeout(() => {
       void this.stopScan().catch(error => this.log(`[BLE] ${errorMessage(error)}`));
@@ -468,11 +478,16 @@ export class BleManager {
       this.reconnectTimer = null;
     }
     const epoch = ++this.connectionEpoch;
+    const superseded = this.pendingDevice;
+    this.pendingDevice = null;
+    this.currentDevice = null;
+    if (superseded) { void this.disconnectDevice(superseded); }
     this.userInitiatedDisconnect = false;
     this.reconnectAttempts = 0;
 
     try {
       await this.ensureAdapterReady();
+      if (epoch !== this.connectionEpoch) { throw new Error(l10n.t('Connection attempt superseded')); }
 
       const info = this._discoveredDevices.get(deviceId);
       if (!info) {
@@ -484,14 +499,11 @@ export class BleManager {
 
       await this.connectToDevice(info.peripheral, epoch);
     } catch (error) {
-      const msg = errorMessage(error);
-      this.log(`[BLE] Error: ${msg}`);
-      // Clean up BLE connection to prevent resource leaks when post-connect setup fails
-      if (this.currentDevice) {
-        try { await this.currentDevice.disconnectAsync(); } catch { /* ignore */ }
+      if (epoch === this.connectionEpoch) {
+        this.log(`[BLE] Error: ${errorMessage(error)}`);
+        this.cleanupConnection(true);
+        this.transition('disconnected');
       }
-      this.cleanupConnection(true);
-      this.transition('disconnected');
       throw error;
     }
   }
@@ -515,9 +527,28 @@ export class BleManager {
    *         required characteristics are missing.
    */
   private async connectToDevice(device: NoblePeripheral, epoch: number): Promise<void> {
-    // Connect with timeout to avoid hanging when the device is not advertising
+    let disconnected = false;
+    let committed = false;
+    const requireCurrent = () => {
+      if (epoch !== this.connectionEpoch) {
+        throw new Error(l10n.t('Connection attempt superseded'));
+      }
+      if (disconnected) { throw new Error(l10n.t('Device disconnected during setup')); }
+    };
+    requireCurrent();
+    this.pendingDevice = device;
+    const disconnectHandler = () => {
+      disconnected = true;
+      if (committed && epoch === this.connectionEpoch) { this.handleDisconnect(); }
+    };
     let connectTimer: ReturnType<typeof setTimeout> | null = null;
     try {
+      const disconnecting = this.disconnectingDevices.get(device);
+      if (disconnecting) {
+        await disconnecting;
+        requireCurrent();
+      }
+      device.once('disconnect', disconnectHandler);
       await Promise.race([
         device.connectAsync(),
         new Promise<never>((_, reject) => {
@@ -526,25 +557,8 @@ export class BleManager {
           }, getBleConnectionTimeout());
         }),
       ]);
-    } catch (error) {
-      // Cancel any pending BLE connection attempt
-      try { await device.disconnectAsync(); } catch { /* ignore */ }
-      throw error;
-    } finally {
       if (connectTimer) { clearTimeout(connectTimer); }
-    }
-    if (epoch !== this.connectionEpoch) {
-      // A newer connection attempt superseded this one while awaiting.
-      try { await device.disconnectAsync(); } catch { /* ignore */ }
-      throw new Error(l10n.t('Connection attempt superseded'));
-    }
-    this.currentDevice = device;
-
-    // Register disconnect handler immediately to avoid missing events during setup
-    const disconnectHandler = () => this.handleDisconnect();
-    device.once('disconnect', disconnectHandler);
-
-    try {
+      requireCurrent();
       // Discover services and characteristics in one call
       const { characteristics } = await device.discoverSomeServicesAndCharacteristicsAsync(
         [BLE_CONSTANTS.OPENBLINK_SERVICE_UUID],
@@ -555,52 +569,73 @@ export class BleManager {
         ]
       );
 
-      this.consoleCharacteristic =
+      requireCurrent();
+      const consoleCharacteristic =
         (characteristics.find(
           (c) => c.uuid.replace(/-/g, '') === BLE_CONSTANTS.OPENBLINK_CONSOLE_CHARACTERISTIC_UUID
         ) as NobleCharacteristic | undefined) ?? null;
 
-      this.programCharacteristic =
+      const programCharacteristic =
         (characteristics.find(
           (c) => c.uuid.replace(/-/g, '') === BLE_CONSTANTS.OPENBLINK_PROGRAM_CHARACTERISTIC_UUID
         ) as NobleCharacteristic | undefined) ?? null;
 
-      this.negotiatedMtuCharacteristic =
+      const mtuCharacteristic =
         (characteristics.find(
           (c) => c.uuid.replace(/-/g, '') === BLE_CONSTANTS.OPENBLINK_MTU_CHARACTERISTIC_UUID
         ) as NobleCharacteristic | undefined) ?? null;
 
-      if (!this.consoleCharacteristic || !this.programCharacteristic || !this.negotiatedMtuCharacteristic) {
+      if (!consoleCharacteristic || !programCharacteristic || !mtuCharacteristic) {
         throw new Error(l10n.t('Required characteristics not found'));
       }
 
-      // Remove previous console listener to prevent duplicates on reconnect
-      this.removeConsoleListener();
+      await consoleCharacteristic.subscribeAsync();
+      requireCurrent();
+      const mtu = await this.negotiateMTU(device, mtuCharacteristic);
+      requireCurrent();
 
-      // Setup console notifications
-      await this.consoleCharacteristic.subscribeAsync();
+      this.cleanupConnection(false);
+      this.pendingDevice = null;
+      this.currentDevice = device;
+      this.removeDisconnectListener = () => { device.removeListener('disconnect', disconnectHandler); };
+      this.consoleCharacteristic = consoleCharacteristic;
+      this.programCharacteristic = programCharacteristic;
+      this.negotiatedMtuCharacteristic = mtuCharacteristic;
+      this._negotiatedMTU = mtu;
       this.consoleDataHandler = (data: Buffer) => {
         const value = new TextDecoder().decode(data);
         this._onConsoleOutput.fire(value);
       };
-      this.consoleCharacteristic.on('data', this.consoleDataHandler);
-
-      // MTU negotiation
-      await this.negotiateMTU(device);
-
-      if (epoch !== this.connectionEpoch) {
-        throw new Error(l10n.t('Connection attempt superseded'));
-      }
+      consoleCharacteristic.on('data', this.consoleDataHandler);
+      committed = true;
       this.transition('connected');
       this.log(`[BLE] ${l10n.t('Connected to device: {0}', device.advertisement?.localName ?? 'Unknown')}`);
 
       // Start keep-alive heartbeat
-      this.startKeepAlive();
+      if (epoch === this.connectionEpoch) { this.startKeepAlive(); }
     } catch (error) {
-      // Remove disconnect listener on setup failure to prevent handleDisconnect from running
       device.removeListener('disconnect', disconnectHandler);
+      if (epoch === this.connectionEpoch) {
+        this.pendingDevice = null;
+        await this.disconnectDevice(device);
+      } else if (this.pendingDevice !== device && this.currentDevice !== device) {
+        await this.disconnectDevice(device);
+      }
       throw error;
+    } finally {
+      if (connectTimer) { clearTimeout(connectTimer); }
     }
+  }
+
+  private disconnectDevice(device: NoblePeripheral): Promise<void> {
+    const pending = this.disconnectingDevices.get(device);
+    if (pending) { return pending; }
+    const disconnecting = Promise.resolve()
+      .then(() => device.disconnectAsync())
+      .catch(() => { /* best effort */ })
+      .finally(() => { this.disconnectingDevices.delete(device); });
+    this.disconnectingDevices.set(device, disconnecting);
+    return disconnecting;
   }
 
   /**
@@ -611,34 +646,26 @@ export class BleManager {
    * characteristic (Mac/Win where peripheral.mtu is null). On failure,
    * resets to the configured default MTU.
    *
-   * The final value is clamped to at least MIN_USABLE_MTU
-   * to guarantee that data packets always carry at least one payload byte.
+   * A reported payload limit is preserved so the transfer can reject it
+   * rather than send packets larger than the link can carry.
    *
    * @param device  The connected Noble peripheral.
    */
-  private async negotiateMTU(device: NoblePeripheral): Promise<void> {
+  private async negotiateMTU(device: NoblePeripheral, characteristic: NobleCharacteristic): Promise<number> {
     try {
       // 1. Noble standard: peripheral.mtu (Linux hci-socket auto-negotiates to 256)
-      if (device.mtu !== null && device.mtu > 0) {
-        this._negotiatedMTU = device.mtu - 3; // ATT_MTU - 3 (opcode + handle)
+      if (typeof device.mtu === 'number' && device.mtu > 0) {
+        return device.mtu - 3; // ATT_MTU - 3 (opcode + handle)
       // 2. Fallback: read device-side MTU from characteristic (Mac/Win)
-      } else if (this.negotiatedMtuCharacteristic) {
-        const buffer = await this.negotiatedMtuCharacteristic.readAsync();
+      } else {
+        const buffer = await characteristic.readAsync();
         if (buffer.length >= 2) {
           const deviceMtu = buffer.readUInt16LE(0);
-          this._negotiatedMTU = deviceMtu - 3;
+          return deviceMtu - 3;
         }
       }
-    } catch {
-      this._negotiatedMTU = getBleDefaultMtu();
-    }
-
-    // Ensure MTU is large enough for at least 1 byte of payload per packet
-    if (this._negotiatedMTU < BLE_CONSTANTS.MIN_USABLE_MTU) {
-      const defaultMtu = getBleDefaultMtu();
-      this.log(`[BLE] Negotiated MTU (${this._negotiatedMTU}) is below minimum (${BLE_CONSTANTS.MIN_USABLE_MTU}), falling back to DEFAULT_MTU (${defaultMtu})`);
-      this._negotiatedMTU = defaultMtu;
-    }
+    } catch { /* use the configured fallback */ }
+    return getBleDefaultMtu();
   }
 
   /**
@@ -698,6 +725,7 @@ export class BleManager {
     if (this.phase === 'disconnected' || this.phase === 'reconnecting' || this.phase === 'disposed') {
       return;
     }
+    this.connectionEpoch++;
     this.stopKeepAlive();
     this.log(`[BLE] ${l10n.t('Device disconnected: {0}', this.deviceName)}`);
 
@@ -743,13 +771,11 @@ export class BleManager {
 
       try {
         await this.connectToDevice(this.currentDevice, epoch);
+        if (epoch !== this.connectionEpoch) { return; }
         this.reconnectAttempts = 0;
         this.log(`[BLE] ${l10n.t('Reconnected successfully')}`);
       } catch {
-        // Clean up any partial BLE connection to avoid half-connected Noble state
-        if (this.currentDevice) {
-          try { await this.currentDevice.disconnectAsync(); } catch { /* ignore */ }
-        }
+        if (epoch !== this.connectionEpoch) { return; }
         if (this.reconnectAttempts < getBleMaxReconnectAttempts()) {
           this.attemptReconnect();
         } else {
@@ -770,7 +796,7 @@ export class BleManager {
    */
   async disconnect(): Promise<void> {
     this.stopKeepAlive();
-    this.connectionEpoch++;
+    const epoch = ++this.connectionEpoch;
     this.userInitiatedDisconnect = true;
     this.reconnectAttempts = getBleMaxReconnectAttempts();
 
@@ -779,18 +805,16 @@ export class BleManager {
       this.reconnectTimer = null;
     }
 
-    if (this.currentDevice) {
+    const device = this.pendingDevice ?? this.currentDevice;
+    this.pendingDevice = null;
+    this.cleanupConnection(true);
+    if (device) {
       this.log(`[BLE] ${l10n.t('Disconnecting from device...')}`);
-      try {
-        // disconnectAsync triggers the 'disconnect' event which calls handleDisconnect.
-        // handleDisconnect checks userInitiatedDisconnect and performs cleanup + state transition.
-        await this.currentDevice.disconnectAsync();
-      } catch { /* ignore */ }
+      await this.disconnectDevice(device);
     }
 
     // Ensure cleanup even if disconnectAsync did not fire the event
-    if (this.phase !== 'disconnected' && this.phase !== 'disposed') {
-      this.cleanupConnection(true);
+    if (epoch === this.connectionEpoch && this.phase !== 'disconnected' && this.phase !== 'disposed') {
       this.reconnectAttempts = 0;
       this.transition('disconnected');
     }
@@ -817,6 +841,8 @@ export class BleManager {
     }
   }
 
+  private isDisposed(): boolean { return this.phase === 'disposed'; }
+
   /**
    * @brief Dispose all resources held by this manager.
    *
@@ -835,17 +861,15 @@ export class BleManager {
       clearTimeout(this.reconnectTimer);
       this.reconnectTimer = null;
     }
-    if (this.scanTimer) {
-      clearTimeout(this.scanTimer);
-      this.scanTimer = null;
-    }
-    this.removeDiscoverListener();
-    this.removeConsoleListener();
+    const stoppingScan = this.stopScan();
+    const device = this.pendingDevice ?? this.currentDevice;
+    this.pendingDevice = null;
+    this.cleanupConnection(true);
     // Best-effort BLE disconnect
-    if (this.currentDevice) {
-      try { await this.currentDevice.disconnectAsync(); } catch { /* ignore */ }
-      this.currentDevice = null;
+    if (device) {
+      await this.disconnectDevice(device);
     }
+    await stoppingScan;
     this._onConnectionStateChanged.dispose();
     this._onConsoleOutput.dispose();
     this._onLog.dispose();

@@ -19,10 +19,10 @@
  *   - Reads  `openblink-console.log` for device console output.
  *   - Reads  `build-diagnostics.json` for detailed build error information.
  *   - Reads  `scanned-devices.json` for discovered BLE devices.
- *   - Writes `trigger.json` to request a Build & Blink.
- *   - Writes `command.json` to request device operations (scan, connect, reset).
- *   - Reads  `result.json`  for the build outcome.
- *   - Reads  `command-result.json` for operation results.
+ *   - Writes `trigger-<id>.json` to request a Build & Blink.
+ *   - Writes `command-<id>.json` to request device operations.
+ *   - Reads  `result-<id>.json` for the build outcome.
+ *   - Reads  `command-result-<id>.json` for operation results.
  *
  * Registered MCP tools:
  *   1. `build_and_blink` — Compile a .rb file and transfer via BLE.
@@ -67,6 +67,7 @@ import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { pathToFileURL } from 'url';
 import { errorMessage } from './error-utils';
+import { resolveContainedFile } from './mcp-paths';
 
 // ============================================================================
 // Debug Logging
@@ -343,6 +344,8 @@ function writeJsonFile<T>(filePath: string, data: T): boolean {
  *     extension) are ignored.
  *   - Cancellation is evaluated *before* each sleep and again *after*, so
  *     a cancel request is observed within one poll interval.
+ *   - For queued scans, the execution timeout begins when the bridge claims
+ *     the request by renaming its file.
  */
 async function pollForResult<T extends { requestId: string }>(
   resultPath: string,
@@ -351,17 +354,24 @@ async function pollForResult<T extends { requestId: string }>(
   pollInterval: number,
   requestId: string,
   isCancelled?: () => boolean,
+  queue?: { requestPath: string; timeout: number },
 ): Promise<T | null> {
   debug(`pollForResult: waiting for ${requestId} at ${path.basename(resultPath)} (timeout=${timeout}ms, interval=${pollInterval}ms)`);
   const start = Date.now();
+  let deadline = start + (queue?.timeout ?? timeout);
   let iterations = 0;
   let sawForeignResult = false;
-  while (Date.now() - start < timeout) {
+  while (!transportClosed && Date.now() < deadline) {
     if (isCancelled?.()) {
       debug(`pollForResult: cancelled (${requestId})`);
       return null;
     }
     await new Promise(resolve => setTimeout(resolve, pollInterval));
+    if (transportClosed || isCancelled?.()) { return null; }
+    if (queue && !fs.existsSync(queue.requestPath)) {
+      deadline = Date.now() + timeout;
+      queue = undefined;
+    }
     iterations++;
     const result = readJsonFile(resultPath, schema);
     if (result) {
@@ -375,11 +385,32 @@ async function pollForResult<T extends { requestId: string }>(
       }
     }
   }
-  debug(`pollForResult: TIMEOUT ${requestId} after ${timeout}ms (${iterations} polls, foreignResult=${sawForeignResult})`);
+  debug(`pollForResult: TIMEOUT ${requestId} after ${Date.now() - start}ms (${iterations} polls, foreignResult=${sawForeignResult})`);
   return null;
 }
 
-let commandQueue = Promise.resolve();
+async function exchangeRequest<T extends { requestId: string }>(
+  dir: string,
+  kind: 'command' | 'trigger',
+  request: { requestId: string },
+  schema: z.ZodType<T>,
+  timeout: number,
+  interval: number,
+  cancelled?: () => boolean,
+  queueTimeout?: number,
+): Promise<T | null | false> {
+  if (transportClosed || cancelled?.()) { return null; }
+  const { requestId } = request;
+  const requestPath = path.join(dir, `${kind}-${requestId}.json`);
+  const resultKind = kind === 'command' ? 'command-result' : 'result';
+  if (!writeJsonFile(requestPath, request)) { return false; }
+  try {
+    return await pollForResult(path.join(dir, `${resultKind}-${requestId}.json`), schema,
+      timeout, interval, requestId, cancelled, queueTimeout === undefined ? undefined : { requestPath, timeout: queueTimeout });
+  } finally {
+    try { fs.unlinkSync(requestPath); } catch { /* already claimed */ }
+  }
+}
 
 function exchangeCommand(
   dir: string,
@@ -388,16 +419,7 @@ function exchangeCommand(
   interval: number,
   cancelled?: () => boolean,
 ): Promise<z.infer<typeof commandResultSchema> | null | false> {
-  const { requestId } = command;
-  const exchange = commandQueue.then(async () => {
-    if (cancelled?.()) { return null; }
-    const commandPath = path.join(dir, 'command.json');
-    if (!writeJsonFile(commandPath, command)) { return false as const; }
-    return pollForResult(path.join(dir, 'command-result.json'), commandResultSchema,
-      timeout, interval, requestId, cancelled);
-  });
-  commandQueue = exchange.then(() => undefined, () => undefined);
-  return exchange;
+  return exchangeRequest(dir, 'command', command, commandResultSchema, timeout, interval, cancelled);
 }
 
 // ============================================================================
@@ -479,7 +501,15 @@ function resolveBoardReference(dir: string): BoardReferenceResolution {
   if (relativeRefPath === '..' || relativeRefPath.startsWith(`..${path.sep}`) || path.isAbsolute(relativeRefPath)) {
     return { ok: false, error: 'Board reference path is outside the extension directory.', isError: true };
   }
-  return { ok: true, displayName: status.board.displayName, refPath };
+  try {
+    const realRef = resolveContainedFile(extensionDir, refPath);
+    if (path.extname(realRef).toLowerCase() !== '.md') {
+      return { ok: false, error: 'Board reference does not resolve to a Markdown file.', isError: true };
+    }
+    return { ok: true, displayName: status.board.displayName, refPath: realRef };
+  } catch (error) {
+    return { ok: false, error: `Cannot access board reference: ${errorMessage(error)}`, isError: true };
+  }
 }
 
 /** @brief A BLE device discovered during a scan. */
@@ -492,14 +522,14 @@ interface ScannedDevice {
 /**
  * @brief Run a BLE scan through the extension via file-based IPC.
  *
- * Writes a `scan` command to `command.json` and polls `command-result.json`
+ * Writes a scan request and polls its corresponding command result
  * for a result matching `requestId`. Returns `null` on timeout.
  */
 async function performScan(
   dir: string,
   scanTimeoutMs: number,
   requestId: string,
-): Promise<{ success: boolean; devices?: ScannedDevice[]; error?: string } | null> {
+): Promise<{ success: boolean; devices?: ScannedDevice[]; error?: string } | null | false> {
   const command = {
     type: 'scan',
     requestId,
@@ -507,13 +537,8 @@ async function performScan(
     timestamp: new Date().toISOString(),
   };
 
-  const result = await exchangeCommand(dir, command, scanTimeoutMs + 5000, 200,
-    () => isOperationCancelled(requestId));
-  if (result === false) {
-    return { success: false, error: 'Failed to write scan command' };
-  }
-
-  return result;
+  return exchangeRequest(dir, 'command', command, commandResultSchema, scanTimeoutMs + 5000, 200,
+    () => isOperationCancelled(requestId), 35_000);
 }
 
 // ============================================================================
@@ -653,18 +678,14 @@ server.registerTool('build_and_blink', {
         type: 'build',
       };
 
-      if (!writeJsonFile(path.join(dir, 'trigger.json'), trigger)) {
+      const timeout = customTimeout ?? 30_000;
+      const result = await exchangeRequest(dir, 'trigger', trigger, buildResultSchema, timeout, 200,
+        () => isOperationCancelled(requestId));
+      if (result === false) {
         return formatErrorResponse(
           createError(ErrorCode.FILE_ACCESS_DENIED, 'Failed to write build trigger')
         );
       }
-
-      // Poll for result with configurable timeout
-      const resultPath = path.join(dir, 'result.json');
-      const timeout = customTimeout ?? 30_000;
-
-      const result = await pollForResult(resultPath, buildResultSchema, timeout, 200, requestId,
-        () => isOperationCancelled(requestId));
 
       if (isOperationCancelled(requestId)) {
         return formatErrorResponse(
@@ -1013,7 +1034,7 @@ server.registerTool('validate_ruby_code', {
     registerOperation(requestId);
 
     try {
-      // Write validation command (uses command.json, not trigger.json,
+      // Write validation command (uses a command file, not a trigger file,
       // so the extension routes it to the validate handler which supports
       // both 'file' and 'code' parameters)
       const command = {
@@ -1101,6 +1122,9 @@ server.registerTool('scan_devices', {
 
     try {
       const result = await performScan(dir, customTimeout ?? 10000, requestId);
+      if (result === false) {
+        return formatErrorResponse(createError(ErrorCode.FILE_ACCESS_DENIED, 'Failed to write scan command'));
+      }
 
       if (isOperationCancelled(requestId)) {
         return formatErrorResponse(createError(ErrorCode.OPERATION_CANCELLED, 'Scan was cancelled'));
@@ -1192,6 +1216,9 @@ server.registerTool('connect_device', {
         completeOperation(scanRequestId);
       }
 
+      if (scanResult === false) {
+        return formatErrorResponse(createError(ErrorCode.FILE_ACCESS_DENIED, 'Failed to write scan command'));
+      }
       const devices = scanResult?.success ? (scanResult.devices ?? []) : [];
       if (devices.length === 0) {
         return formatErrorResponse(createError(
@@ -1816,6 +1843,14 @@ let ipcWatcher: fs.FSWatcher | null = null;
 
 /** @brief Pending debounce timers for resource-updated notifications, keyed by URI. */
 const resourceNotifyTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let transportClosed = false;
+
+function stopIpcWatcher(): void {
+  ipcWatcher?.close();
+  ipcWatcher = null;
+  for (const timer of resourceNotifyTimers.values()) { clearTimeout(timer); }
+  resourceNotifyTimers.clear();
+}
 
 /**
  * @brief Watch the IPC directory and forward file changes as
@@ -1844,7 +1879,7 @@ function ensureIpcWatcher(): void {
     });
     ipcWatcher.on('error', (err) => {
       debug(`ipcWatcher error: ${err instanceof Error ? err.message : String(err)}`);
-      ipcWatcher = null;
+      stopIpcWatcher();
     });
     debug(`ipcWatcher: watching ${dir}`);
   } catch (err) {
@@ -1864,7 +1899,12 @@ server.server.setRequestHandler(SubscribeRequestSchema, async (request) => {
 });
 
 server.server.setRequestHandler(UnsubscribeRequestSchema, async (request) => {
-  subscribedResources.delete(request.params.uri);
+  const { uri } = request.params;
+  subscribedResources.delete(uri);
+  const timer = resourceNotifyTimers.get(uri);
+  if (timer) { clearTimeout(timer); }
+  resourceNotifyTimers.delete(uri);
+  if (subscribedResources.size === 0) { stopIpcWatcher(); }
   debug(`resources/unsubscribe: ${request.params.uri}`);
   return {};
 });
@@ -2071,6 +2111,15 @@ async function main(): Promise<void> {
 
   debug(`starting MCP server (version=${EXTENSION_VERSION}, debug=${DEBUG})`);
   const transport = new StdioServerTransport();
+  const closeOnEof = () => { void transport.close(); };
+  transport.onclose = () => {
+    transportClosed = true;
+    process.stdin.off('end', closeOnEof);
+    subscribedResources.clear();
+    stopIpcWatcher();
+    activeOperations.clear();
+  };
+  process.stdin.once('end', closeOnEof);
   await server.connect(transport);
   debug('MCP server ready (stdio transport connected)');
 }

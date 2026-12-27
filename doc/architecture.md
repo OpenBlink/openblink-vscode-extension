@@ -60,7 +60,7 @@ graph TB
 | Protocol | `protocol.ts` | OpenBlink BLE protocol (D/P/L/R commands), CRC16, input validation (size/slot/MTU) |
 | Board Manager | `board-manager.ts` | Board configurations with runtime JSON validation, sample code, references (defaults to Generic board) |
 | UI Manager | `ui-manager.ts` | Output Channel, Status Bar, Diagnostics, TreeView providers (Tasks, DeviceInfo, Metrics, **Devices**, BoardReference, **McpStatus**), console ring buffer |
-| MCP Bridge | `mcp-bridge.ts` | File-based IPC (extension workspaceStorage `ipc/` subdirectory) between extension and MCP server (throttled `status.json`, `openblink-console.log`, `trigger.json`, `result.json`) |
+| MCP Bridge | `mcp-bridge.ts` | File-based IPC (extension workspaceStorage `ipc/` subdirectory) between extension and MCP server (throttled `status.json` and `openblink-console.log`, request-scoped build and command files) |
 | MCP Server | `mcp-server.ts` | Standalone stdio MCP server exposing 13 tools (`build_and_blink`, `get_device_info`, `get_console_output`, `get_metrics`, `get_board_reference`, `validate_ruby_code`, `scan_devices`, `connect_device`, `disconnect_device`, `soft_reset`, `get_build_diagnostics`, `get_build_status`, `cancel_build`) |
 | Types | `types.ts` | Shared type definitions, BLE constants (`MIN_USABLE_MTU`, `CHARACTERISTIC_DISCOVERY_TIMEOUT`, etc.), `SavedDevice` |
 
@@ -132,11 +132,11 @@ sequenceDiagram
 
     Note over AI,Ext: AI triggers Build & Blink
     AI->>MCP: build_and_blink(file: "app.rb")
-    MCP->>FS: write trigger.json
+    MCP->>FS: write trigger-ID.json
     FS-->>Ext: FileSystemWatcher fires
     Ext->>Ext: buildAndBlink()
-    Ext->>FS: write result.json
-    FS-->>MCP: read result.json (polling)
+    Ext->>FS: write result-ID.json
+    FS-->>MCP: read result-ID.json (polling)
     MCP-->>AI: build outcome
 ```
 

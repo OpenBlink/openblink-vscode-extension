@@ -12,8 +12,9 @@ import * as mcpBridge from './mcp-bridge';
 import { ExtensionState } from './extension-state';
 import { buildAndBlink } from './build-pipeline';
 import { errorMessage } from './error-utils';
+import { resolveContainedFile } from './mcp-paths';
 
-export async function handleMcpBuildTrigger(state: ExtensionState, filePath: string, requestId: string): Promise<void> {
+export async function handleMcpBuildTrigger(state: ExtensionState, filePath: string, requestId: string, workspaceRoot: string): Promise<void> {
     const startTime = Date.now();
     const summary = path.basename(filePath);
     ui.log(`[MCP] build_and_blink received: ${summary} (${requestId})`);
@@ -25,7 +26,7 @@ export async function handleMcpBuildTrigger(state: ExtensionState, filePath: str
 
     try {
       const sourceUri = vscode.Uri.file(filePath);
-      const buildResult = await buildAndBlink(state, sourceUri, { silent: true, requestId });
+      const buildResult = await buildAndBlink(state, sourceUri, { silent: true, workspaceRoot });
       const durationMs = Date.now() - startTime;
 
       // Write build result for MCP server to consume
@@ -306,23 +307,13 @@ async function handleMcpValidateCommand(state: ExtensionState, command: { reques
       rubyCode = command.code;
     } else if (command.file) {
       const ws = vscode.workspace.workspaceFolders?.[0];
-      const sourceFile = command.file ?? state.currentSourceFile;
-      const filePath = ws ? path.join(ws.uri.fsPath, sourceFile) : sourceFile;
-
-      // Guard against path traversal (SEC-02): resolved path must be inside workspace
-      if (ws) {
-        const resolvedFile = path.resolve(filePath);
-        const resolvedWsRoot = path.resolve(ws.uri.fsPath);
-        const rel = path.relative(resolvedWsRoot, resolvedFile);
-        if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-          throw new Error('Invalid file path: path traversal detected');
-        }
-      }
+      if (!ws) { throw new Error('No workspace is open'); }
+      const sourceFile = command.file;
       if (!sourceFile.endsWith('.rb')) {
         throw new Error('Only .rb files are supported');
       }
 
-      const fileUri = vscode.Uri.file(filePath);
+      const fileUri = vscode.Uri.file(resolveContainedFile(ws.uri.fsPath, path.join(ws.uri.fsPath, sourceFile)));
       const fileContent = await vscode.workspace.fs.readFile(fileUri);
       rubyCode = new TextDecoder().decode(fileContent);
     } else {

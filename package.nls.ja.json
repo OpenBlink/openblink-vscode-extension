@@ -29,7 +29,7 @@
   "config.ble.connectionTimeout": "BLE せつぞくタイムアウト (ミリびょう、1000-60000)",
   "config.ble.maxReconnectAttempts": "さいせつぞくさいだいかいすう (0-20)",
   "config.ble.initialReconnectDelay": "しょきさいせつぞくおきみそく (ミリびょう、100-10000。くりかえしごとに2ばい)",
-  "config.ble.defaultMtu": "MTU きょうしょうしっぱい時のきていち (バイト、7-512)",
+  "config.ble.defaultMtu": "MTU ネゴシエーション失敗時の書き込み可能なペイロードの既定値（8～512 バイト）",
   "config.ble.heartbeatInterval": "BLE キープアライブ ハートビートかんかく (ミリびょう、0=むこう、0-30000)",
   "config.mcp.statusDebounce": "ステータスファイルかきこみディバウンス (ミリびょう、100-10000)",
   "config.mcp.consoleDebounce": "コンソールログファイルかきこみディバウンス (ミリびょう、100-10000)",

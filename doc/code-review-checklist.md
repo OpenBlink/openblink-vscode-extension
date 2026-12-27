@@ -65,7 +65,7 @@ Copy the tables into a GitHub Issue or PR comment. Fill the **Status** column:
 | SEC-09 | Critical | Secret management | No hardcoded tokens, keys, or credentials anywhere in the codebase. CI secrets stored in GitHub Secrets with environment protection. | All files | 🤖 Grep for patterns: API keys, tokens, passwords, Bearer, authorization headers | |
 | SEC-10 | Medium | Untrusted workspace | `capabilities.untrustedWorkspaces.supported` is `false` in package.json. Extension refuses to activate in untrusted workspaces. | `package.json` | 🤖 Check `capabilities.untrustedWorkspaces` field | |
 | SEC-11 | High | WASM sandbox | Emscripten virtual filesystem isolated from the host. Temp files cleaned in `finally` blocks. No `eval()` or dynamic code execution. | `compiler.ts` | 🤖 Verify temp file cleanup in `finally`; grep for `eval(`, `Function(`, `new Function` | |
-| SEC-12 | Medium | IPC file atomicity | `trigger.json` consumed atomically (read + unlink in single try block). No TOCTOU gap between existence check and read. | `mcp-bridge.ts` | Review trigger consumption logic; verify no separate `existsSync` before `readFileSync` | |
+| SEC-12 | Medium | IPC file atomicity | Request files are atomically renamed before being read. | `mcp-bridge.ts` | Verify only the successful claimant reads and dispatches the request | |
 | SEC-13 | High | BLE data bounds | Firmware transfer validates content length (1–65535 bytes), slot (1 or 2), and MTU (> DATA_HEADER_SIZE) before sending. CRC-16 checksum guards integrity. | `protocol.ts` | 🤖 Verify range checks at function entry for `sendFirmware`, `sendResetCommand`, etc. | |
 | SEC-14 | Medium | Denial of service | Ring buffers capped (console: 100 lines, metrics: 100 entries). MCP build_and_blink has 30s timeout. BLE scan has 10s timeout. | `ui-manager.ts`, `mcp-server.ts`, `ble-manager.ts`, `types.ts` | 🤖 Verify buffer caps and timeout constants | |
 | SEC-15 | High | Configuration injection | User-provided configuration values (`openblink.sourceFile`, `openblink.board`, `openblink.slot`) validated before use. Slot constrained to 1 or 2. Source file path validated against workspace. | `extension.ts`, `board-manager.ts` | 🤖 Grep for `getConfiguration('openblink')` and verify each `.get()` is validated | |
@@ -82,7 +82,7 @@ Copy the tables into a GitHub Issue or PR comment. Fill the **Status** column:
 | STA-06 | Medium | Error boundaries | All async command handlers wrapped in try/catch with user-facing `showErrorMessage`. Background errors logged without throwing. | `extension.ts` | 🤖 Verify each `registerCommand` callback has try/catch | |
 | STA-07 | Medium | WASM re-entry safety | `_main()` re-invocation risks documented. Temp files cleaned in `finally`. Memory allocated/freed per invocation. | `compiler.ts` | Review `compile()` function for resource cleanup | |
 | STA-08 | Medium | Debounce correctness | Status and console debounce timers cleared on disable/dispose. No stale writes after MCP disabled. | `mcp-bridge.ts` | 🤖 Verify `clearTimeout` in `disable()` and `dispose()` | |
-| STA-09 | Medium | FileSystemWatcher race | `trigger.json` consumed with read + unlink in same try block. Concurrent onDidCreate/onDidChange handlers safely skip if file already consumed. | `mcp-bridge.ts` | Review trigger consumption logic for race conditions | |
+| STA-09 | Medium | FileSystemWatcher race | Duplicate watcher deliveries are skipped after the request file has been claimed. | `mcp-bridge.ts` | Review atomic claim and serialized dispatch | |
 | STA-10 | Medium | Graceful degradation | Compilation works without device connection. MCP works without BLE. Extension starts without workspace. | `extension.ts` | Test: activate with no workspace, no device, MCP disabled | |
 | STA-11 | Medium | MCP server crash handling | `uncaughtException` and `unhandledRejection` handlers log to stderr and exit. No silent hangs. | `mcp-server.ts` | 🤖 Verify process crash handlers exist at module level | |
 | STA-12 | Low | Reconnection backoff | Exponential delay capped at MAX_RECONNECT_ATTEMPTS. User-initiated disconnect suppresses auto-reconnect. (See also REL-03) | `ble-manager.ts`, `types.ts` | Review reconnection logic and constant values | |
@@ -118,13 +118,13 @@ Copy the tables into a GitHub Issue or PR comment. Fill the **Status** column:
 | ID | Priority | Check | Details | Key Files | Verification | Status |
 |----|----------|-------|---------|-----------|--------------|--------|
 | REL-01 | High | BLE timeout guards | All BLE operations have timeout guards. Constants defined in `BLE_CONSTANTS`. | `ble-manager.ts`, `protocol.ts`, `types.ts` | 🤖 Verify every BLE async operation has a timeout | |
-| REL-02 | High | MTU floor guard | Negotiated MTU clamped to minimum usable value. Guarantees ≥1 payload byte per packet. | `ble-manager.ts`, `types.ts` | 🤖 Verify `Math.max(negotiated, MIN_USABLE_MTU)` pattern | |
+| REL-02 | High | Writable payload guard | Reject non-integer values and limits below the 8-byte Program header before any write. | `protocol.ts`, `test/suite/protocol.test.ts` | 🤖 Verify invalid values cause no writes | |
 | REL-03 | Medium | Auto-reconnect | Exponential backoff with max attempts. User-initiated disconnect suppresses. Timer cancelled on dispose. | `ble-manager.ts` | Review reconnection logic; verify timer cleanup on dispose | |
-| REL-04 | High | Build result correlation | `requestId` in trigger.json matched to result.json. Stale results ignored. | `mcp-bridge.ts`, `mcp-server.ts` | 🤖 Verify `requestId` comparison in result polling | |
+| REL-04 | High | Build result correlation | The trigger and result filename and payload use the same request ID. Stale results are ignored. | `mcp-bridge.ts`, `mcp-server.ts` | 🤖 Verify `requestId` comparison in result polling | |
 | REL-05 | Low | Scan grace period | Extra time when waiting for a saved device. Deadline timer prevents interval leak. | `ble-manager.ts`, `extension.ts` | Review scan timeout logic | |
 | REL-06 | Medium | Compiler lazy init | Single-flight promise prevents duplicate WASM initialization. Error returns graceful CompileResult. | `compiler.ts` | 🤖 Verify promise caching and error handling in `initCompiler()` | |
 | REL-07 | Low | MCP deferred init | Configurable delay for MCP bridge init. `shouldInitialize()` checks prerequisites. | `mcp-bridge.ts`, `extension.ts` | Review init gating logic | |
-| REL-08 | Medium | Pre-existing trigger | Watcher checks for existing `trigger.json` after starting. | `mcp-bridge.ts` | Verify post-watch existing file check | |
+| REL-08 | Medium | Pre-existing trigger | Watcher checks for existing requests after starting. | `mcp-bridge.ts` | Verify post-watch directory enumeration | |
 
 ## 6. Performance (PRF)
 
@@ -276,7 +276,7 @@ Copy the tables into a GitHub Issue or PR comment. Fill the **Status** column:
 |----|----------|-------|---------|-----------|--------------|--------|
 | BWC-01 | High | Configuration migration | When changing/renaming configuration keys, old values are read and migrated gracefully. No silent settings loss on upgrade. | `extension.ts` | Review configuration read logic for migration paths | |
 | BWC-02 | High | Command ID stability | Command IDs (`openblink.buildAndBlink`, etc.) never renamed without deprecation path. External MCP clients depend on these IDs. | `package.json` | 🤖 Compare command IDs with previous release; flag renames | |
-| BWC-03 | Medium | IPC file format stability | IPC file schemas (`status.json`, `trigger.json`, `result.json`) in `<workspaceStorage>/ipc/` are versioned or backward compatible. MCP server handles old formats gracefully. | `mcp-bridge.ts`, `mcp-server.ts` | Review JSON schema for version field or backward compat | |
+| BWC-03 | Medium | IPC file format stability | The bundled MCP server and extension bridge agree on IPC schemas and request-scoped filenames. | `mcp-bridge.ts`, `mcp-server.ts` | Verify both sides are shipped together and correlate the same IDs | |
 | BWC-04 | Medium | Semantic versioning | Version bump matches change scope: patch for fixes, minor for features, major for breaking changes. | `package.json`, `CHANGELOG.md` | Compare CHANGELOG entries with version bump level | |
 | BWC-05 | Low | Deprecation notices | Deprecated features, APIs, or configuration keys emit warnings before removal. | `extension.ts` | 🤖 Grep for deprecated features; verify user-facing notices | |
 
@@ -324,8 +324,8 @@ Copy the tables into a GitHub Issue or PR comment. Fill the **Status** column:
 | **MCP Bridge** | Extension-side IPC layer communicating with the MCP server via JSON files in the extension workspaceStorage (`<workspaceStorage>/ipc/`) |
 | **MCP Server** | Standalone Node.js process providing MCP tools (build_and_blink, get_device_info, etc.) via stdio |
 | **IPC** | Inter-Process Communication — file-based mechanism using the extension workspaceStorage `ipc/` subdirectory |
-| **trigger.json** | IPC file written by MCP server to request a build; consumed (read + unlink) by the extension |
-| **result.json** | IPC file written by the extension with build results; read by MCP server |
+| **trigger-&lt;id&gt;.json** | IPC file written by MCP server to request a build; atomically claimed by the extension |
+| **result-&lt;id&gt;.json** | IPC file written by the extension with build results; read by MCP server |
 | **status.json** | IPC file with current extension state (connection, device info, board); debounce-written |
 | **Noble** | `@abandonware/noble` — Node.js BLE library with native bindings per platform |
 | **MTU** | Maximum Transmission Unit — maximum BLE packet size negotiated with the device |
