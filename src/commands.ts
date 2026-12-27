@@ -12,6 +12,7 @@ import { BLE_CONSTANTS, SavedDevice } from './types';
 import { ExtensionState, SAVED_DEVICES_KEY } from './extension-state';
 import { buildAndBlink } from './build-pipeline';
 import { errorMessage } from './error-utils';
+import { resolveBuildTarget, resolveConfiguredSource, sourceFileSetting } from './source-file';
 
 /** @brief Register all user-facing VS Code commands. */
 export function registerCommands(context: vscode.ExtensionContext, state: ExtensionState): void {
@@ -108,15 +109,16 @@ export function registerCommands(context: vscode.ExtensionContext, state: Extens
 
     vscode.commands.registerCommand('openblink.buildAndBlink', async () => {
       try {
-        const editor = vscode.window.activeTextEditor;
-        if (editor && editor.document.fileName.endsWith('.rb')) {
-          await buildAndBlink(state, editor.document.uri);
+        const source = await resolveBuildTarget(vscode.window.activeTextEditor?.document,
+          () => resolveConfiguredSource(state.currentSourceFile));
+        if ('uri' in source) {
+          await buildAndBlink(state, source.uri);
+        } else if (source.reason === 'untitled') {
+          void vscode.window.showWarningMessage(l10n.t('Save this Ruby file before building.'));
         } else {
-          // Fallback to configured source file
-          const workspaceFolders = vscode.workspace.workspaceFolders;
-          if (workspaceFolders) {
-            await buildAndBlink(state, vscode.Uri.joinPath(workspaceFolders[0].uri, state.currentSourceFile));
-          }
+          void vscode.window.showWarningMessage(source.reason === 'ambiguous'
+            ? l10n.t('The configured Ruby source matches multiple workspace folders. Select the source file again.')
+            : l10n.t('Open a .rb file or select a source file before building.'));
         }
       } catch (error) {
         const msg = errorMessage(error);
@@ -141,29 +143,35 @@ export function registerCommands(context: vscode.ExtensionContext, state: Extens
     }),
 
     vscode.commands.registerCommand('openblink.selectSourceFile', async (fileUri?: vscode.Uri) => {
-      if (fileUri?.fsPath) {
-        state.currentSourceFile = vscode.workspace.asRelativePath(fileUri, false);
-      } else {
+      if (!fileUri) {
         const rubyFiles = await vscode.workspace.findFiles('**/*.rb');
         if (rubyFiles.length === 0) {
           vscode.window.showErrorMessage(l10n.t('No Ruby files found in the workspace'));
           return;
         }
         const items = rubyFiles.map(f => ({
-          label: vscode.workspace.asRelativePath(f, false),
+          label: vscode.workspace.asRelativePath(f, true),
           uri: f,
         }));
         const selected = await vscode.window.showQuickPick(items, {
           placeHolder: l10n.t('Select a Ruby file to compile'),
         });
         if (!selected) { return; }
-        state.currentSourceFile = selected.label;
+        fileUri = selected.uri;
       }
 
-      await vscode.workspace.getConfiguration('openblink').update('sourceFile', state.currentSourceFile, vscode.ConfigurationTarget.Workspace);
-      state.tasksProvider.update({ sourceFile: state.currentSourceFile });
-      vscode.window.showInformationMessage(l10n.t('Source file set to: {0}', state.currentSourceFile));
-      ui.log(`[SYSTEM] ${l10n.t('Source file set to: {0}', state.currentSourceFile)}`);
+      const folders = vscode.workspace.workspaceFolders;
+      if (!folders?.length || !fileUri.path.endsWith('.rb') || !vscode.workspace.getWorkspaceFolder(fileUri)) {
+        void vscode.window.showWarningMessage(l10n.t('Select a Ruby source file inside the workspace.'));
+        return;
+      }
+      const setting = sourceFileSetting(fileUri, folders);
+      const label = vscode.workspace.asRelativePath(fileUri, true);
+      await vscode.workspace.getConfiguration('openblink').update('sourceFile', setting, vscode.ConfigurationTarget.Workspace);
+      state.currentSourceFile = setting;
+      state.tasksProvider.update({ sourceFile: setting });
+      vscode.window.showInformationMessage(l10n.t('Source file set to: {0}', label));
+      ui.log(`[SYSTEM] ${l10n.t('Source file set to: {0}', label)}`);
     }),
 
     vscode.commands.registerCommand('openblink.selectBoard', async () => {

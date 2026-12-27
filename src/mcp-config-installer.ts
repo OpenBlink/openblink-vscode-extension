@@ -70,24 +70,40 @@ export function prepareMcpConfig(
  *
  * @param context  The extension context.
  */
-export async function installMcpToWorkspace(context: vscode.ExtensionContext): Promise<void> {
+export async function installMcpToWorkspace(
+  context: vscode.ExtensionContext,
+  folders = vscode.workspace.workspaceFolders,
+  interaction = {
+    pick: (items: Array<vscode.QuickPickItem & { folder: vscode.WorkspaceFolder }>) => vscode.window.showQuickPick(items, {
+      placeHolder: l10n.t('Select a workspace folder for the MCP configuration'),
+    }),
+    confirm: async (message: string) => {
+      const overwrite = l10n.t('Overwrite');
+      const cancel = l10n.t('Cancel');
+      return await vscode.window.showWarningMessage(message, { modal: true }, overwrite, cancel) === overwrite;
+    },
+    success: (message: string) => { void vscode.window.showInformationMessage(message); },
+    error: (message: string) => { void vscode.window.showErrorMessage(message); },
+    open: async (uri: vscode.Uri) => { await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri)); },
+  },
+): Promise<void> {
   const ipcDir = mcpBridge.resolveIpcDir(context);
-  if (!ipcDir) {
-    vscode.window.showErrorMessage(
+  if (!ipcDir || !folders?.length) {
+    interaction.error(
       l10n.t('Cannot generate MCP configuration: no workspace is open. Please open a folder first.'),
     );
     return;
   }
 
-  const workspaceFolder = vscode.workspace.workspaceFolders?.[0];
-  if (!workspaceFolder) {
-    vscode.window.showErrorMessage(
-      l10n.t('Cannot generate MCP configuration: no workspace is open. Please open a folder first.'),
-    );
-    return;
-  }
+  const workspaceFolder = folders.length === 1 ? folders[0] : (await interaction.pick(folders.map(folder => ({
+    label: folder.name,
+    description: vscode.Uri.joinPath(folder.uri, '.vscode', 'mcp.json').fsPath,
+    folder,
+  }))))?.folder;
+  if (!workspaceFolder) { return; }
 
   const mcpConfigUri = vscode.Uri.joinPath(workspaceFolder.uri, '.vscode', 'mcp.json');
+  const target = mcpConfigUri.fsPath;
   const newEntry = buildMcpServerEntry(context, ipcDir);
 
   let source = '{}\n';
@@ -96,7 +112,7 @@ export async function installMcpToWorkspace(context: vscode.ExtensionContext): P
     source = new TextDecoder().decode(raw);
   } catch (error) {
     if (!(error instanceof vscode.FileSystemError) || error.code !== 'FileNotFound') {
-      vscode.window.showErrorMessage(l10n.t('Failed to write .vscode/mcp.json: {0}', errorMessage(error)));
+      interaction.error(l10n.t('Failed to update MCP configuration at {0}: {1}', target, errorMessage(error)));
       return;
     }
   }
@@ -104,34 +120,23 @@ export async function installMcpToWorkspace(context: vscode.ExtensionContext): P
   try {
     const { content, replacing } = prepareMcpConfig(source, newEntry);
 
-    if (replacing) {
-      const overwrite = l10n.t('Overwrite');
-      const cancel = l10n.t('Cancel');
-      const choice = await vscode.window.showWarningMessage(
-        l10n.t('The \'openblink\' entry already exists in .vscode/mcp.json. Overwrite?'),
-        { modal: true },
-        overwrite,
-        cancel,
-      );
-      if (choice !== overwrite) { return; }
-    }
+    if (replacing && !await interaction.confirm(l10n.t("The 'openblink' entry already exists in {0}. Overwrite?", target))) { return; }
 
     // Ensure the .vscode directory exists before writing.
     await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(workspaceFolder.uri, '.vscode'));
     await vscode.workspace.fs.writeFile(mcpConfigUri, new TextEncoder().encode(content));
-    ui.log(`[MCP] Wrote workspace configuration to ${mcpConfigUri.fsPath}`);
-    vscode.window.showInformationMessage(
-      l10n.t('OpenBlink MCP server installed to .vscode/mcp.json'),
-    );
-    // Open the file so the user can verify the result.
-    const doc = await vscode.workspace.openTextDocument(mcpConfigUri);
-    await vscode.window.showTextDocument(doc);
+    ui.log(`[MCP] Wrote workspace configuration to ${target}`);
   } catch (error) {
     const msg = errorMessage(error);
     ui.log(`[MCP] Failed to write workspace configuration: ${msg}`);
-    vscode.window.showErrorMessage(
-      l10n.t('Failed to write .vscode/mcp.json: {0}', msg),
-    );
+    interaction.error(l10n.t('Failed to update MCP configuration at {0}: {1}', target, msg));
+    return;
+  }
+  interaction.success(l10n.t('OpenBlink MCP server installed to {0}', target));
+  try {
+    await interaction.open(mcpConfigUri);
+  } catch (error) {
+    interaction.error(l10n.t('Failed to open MCP configuration at {0}: {1}', target, errorMessage(error)));
   }
 }
 

@@ -19,10 +19,13 @@ export interface BuildResult { success: boolean; error?: string; diagnostics?: s
 
 interface BuildOptions { silent?: boolean; workspaceRoot?: string; coalesceSave?: boolean; }
 
-const activeBuilds = new WeakMap<ExtensionState, {
-  key: string;
-  pending?: ReturnType<typeof Promise.withResolvers<BuildResult>>;
-}>();
+const MAX_PENDING_MANUAL_BUILDS = 16;
+const pendingManualBuilds = new WeakMap<ExtensionState, Map<string, {
+  uri: vscode.Uri;
+  workspaceRoot?: string;
+  slot: number;
+  result: ReturnType<typeof Promise.withResolvers<BuildResult>>;
+}>>();
 
 function reportMissingSource(sourceUri: vscode.Uri): BuildResult {
   const file = sourceUri.fsPath;
@@ -41,12 +44,25 @@ function reportMissingSource(sourceUri: vscode.Uri): BuildResult {
 }
 
 export async function buildAndBlink(state: ExtensionState, sourceUri: vscode.Uri, options?: BuildOptions): Promise<BuildResult> {
-  const key = sourceUri.toString();
   if (state.isBuilding) {
-    const build = activeBuilds.get(state);
-    if (options?.coalesceSave && build?.key === key) {
-      build.pending ??= Promise.withResolvers<BuildResult>();
-      return build.pending.promise;
+    if (options?.coalesceSave) {
+      let queue = pendingManualBuilds.get(state);
+      if (!queue) {
+        queue = new Map();
+        pendingManualBuilds.set(state, queue);
+      }
+      const key = sourceUri.toString();
+      const pending = queue.get(key);
+      if (pending) { return pending.result.promise; }
+      if (queue.size >= MAX_PENDING_MANUAL_BUILDS) {
+        const error = l10n.t('The saved-file build queue is full. Save the file again after the current builds finish.');
+        ui.log(`[SYSTEM] ${error}`);
+        void vscode.window.showWarningMessage(error);
+        return { success: false, error };
+      }
+      const result = Promise.withResolvers<BuildResult>();
+      queue.set(key, { uri: sourceUri, workspaceRoot: options.workspaceRoot, slot: state.currentSlot, result });
+      return result.promise;
     }
     ui.log('[SYSTEM] Build already in progress, skipping.');
     if (!options?.silent) {
@@ -54,17 +70,24 @@ export async function buildAndBlink(state: ExtensionState, sourceUri: vscode.Uri
     }
     return { success: false, error: 'Build already in progress' };
   }
-  const build: NonNullable<ReturnType<typeof activeBuilds.get>> = { key };
-  activeBuilds.set(state, build);
+  return runBuildAndDrain(state, sourceUri, options?.workspaceRoot);
+}
+
+async function runBuildAndDrain(
+  state: ExtensionState, sourceUri: vscode.Uri, workspaceRoot?: string, slot?: number,
+): Promise<BuildResult> {
   state.isBuilding = true;
   try {
-    return await buildAndBlinkInner(state, sourceUri, options?.workspaceRoot);
+    return await buildAndBlinkInner(state, sourceUri, workspaceRoot, slot);
   } finally {
-    activeBuilds.delete(state);
     state.isBuilding = false;
-    if (build.pending) {
-      const { resolve, reject } = build.pending;
-      void buildAndBlink(state, sourceUri, { silent: true, coalesceSave: true }).then(resolve, reject);
+    const queue = pendingManualBuilds.get(state);
+    const next = queue?.entries().next().value;
+    if (queue && next) {
+      const [key, pending] = next;
+      queue.delete(key);
+      if (queue.size === 0) { pendingManualBuilds.delete(state); }
+      void runBuildAndDrain(state, pending.uri, pending.workspaceRoot, pending.slot).then(pending.result.resolve, pending.result.reject);
     }
   }
 }
@@ -80,11 +103,13 @@ export async function buildAndBlink(state: ExtensionState, sourceUri: vscode.Uri
  * @param state      Shared extension state.
  * @param sourceUri  URI of the Ruby source file to compile.
  * @param workspaceRoot Canonical containment boundary for MCP builds.
+ * @param slot        Captured slot for a queued manual save.
  */
 async function buildAndBlinkInner(
   state: ExtensionState,
   sourceUri: vscode.Uri,
-  workspaceRoot?: string
+  workspaceRoot?: string,
+  slot?: number,
 ): Promise<{ success: boolean; error?: string; diagnostics?: string[] }> {
   const filePath = sourceUri.fsPath;
   const errors: Array<{ line: number; column: number; message: string; severity: 'error' | 'warning'; code?: string }> = [];
@@ -184,7 +209,7 @@ async function buildAndBlinkInner(
   const transferStart = performance.now();
   state.bleManager.isTransferring = true;
   try {
-    await sendFirmware(programChar, result.bytecode, state.currentSlot, state.bleManager.negotiatedMTU, (msg) => ui.log(msg));
+    await sendFirmware(programChar, result.bytecode, slot ?? state.currentSlot, state.bleManager.negotiatedMTU, (msg) => ui.log(msg));
     const transferTime = performance.now() - transferStart;
 
     const metrics: MetricsData = {
