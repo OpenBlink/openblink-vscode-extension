@@ -227,7 +227,7 @@ suite('MCP IPC', () => {
       assert.strictEqual(result.success, false);
       assert.match(result.error, /Source file not found/);
       const diagnostics = JSON.parse(await fs.readFile(join(ipc, 'build-diagnostics.json'), 'utf8'));
-      assert.strictEqual(diagnostics.file, file);
+      assert.strictEqual(diagnostics.file, vscode.Uri.file(file).fsPath);
       assert.deepStrictEqual(diagnostics.errors, [
         { line: 0, column: 0, message: result.error, severity: 'error', code: 'FILE_NOT_FOUND' },
       ]);
