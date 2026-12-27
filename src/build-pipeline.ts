@@ -85,7 +85,7 @@ async function buildAndBlinkInner(
 
     // Parse compile errors for diagnostics
     const parsedDiagnostics = compileErrors.length > 0
-      ? parseDiagnostics(compileErrors.join('\n'), sourceUri)
+      ? parseDiagnostics(compileErrors.join('\n'), sourceUri, rubyCode)
       : [];
 
     if (parsedDiagnostics.length > 0) {

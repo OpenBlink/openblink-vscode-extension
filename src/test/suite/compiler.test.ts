@@ -17,6 +17,31 @@ import { compile, initCompiler, parseDiagnostics } from '../../compiler';
  */
 suite('Compiler Test Suite', () => {
   const uri = vscode.Uri.file('/tmp/test.rb');
+  const brokenSource = 'def broken(\n';
+  const prismErrors = [
+    'temp_input.rb:1:12: syntax error, unexpected end-of-input; expected a `)` to close the parameters',
+    'temp_input.rb:1:12: syntax error, unexpected end-of-input, assuming it is closing the parent top level context',
+    'temp_input.rb:1:1: syntax error, expected an `end` to close the `def` statement',
+  ];
+
+  test('compiles RITE0400 bytecode and recovers after a Prism syntax error', async () => {
+    await initCompiler(vscode.Uri.file(resolve(__dirname, '../../..')));
+    const validSource = 'puts "OpenBlink"\n';
+    const first = compile(validSource);
+    assert.ok(first.success && first.bytecode);
+    const bytecode = Buffer.from(first.bytecode);
+    assert.strictEqual(bytecode.toString('ascii', 0, 8), 'RITE0400');
+    assert.strictEqual(bytecode.readUInt32BE(8), bytecode.length);
+    assert.strictEqual(bytecode.toString('ascii', 20, 24), 'IREP');
+    assert.strictEqual(bytecode.toString('ascii', bytecode.length - 8, bytecode.length - 4), 'END\0');
+
+    const errors: string[] = [];
+    const failed = compile(brokenSource, undefined, error => errors.push(error));
+    assert.strictEqual(failed.success, false);
+    assert.strictEqual(failed.bytecode, undefined);
+    assert.deepStrictEqual(errors, prismErrors);
+    assert.deepStrictEqual(compile(validSource).bytecode, first.bytecode);
+  });
 
   test('compiles RITE0400 bytecode and recovers from a syntax error', async () => {
     await initCompiler(vscode.Uri.file(resolve(__dirname, '../../..')));
@@ -37,6 +62,28 @@ suite('Compiler Test Suite', () => {
   });
 
   suite('parseDiagnostics', () => {
+    test('parses consecutive Prism errors and syntax warnings with their own locations', () => {
+      const warning = 'syntax warning, key :a is duplicated and overwritten on line 1';
+      const output = [...prismErrors, `temp_input.rb:1:6: ${warning}`].join('\r\n');
+      const diagnostics = parseDiagnostics(output, uri);
+      assert.deepStrictEqual(diagnostics.map(d => [d.range.start.line, d.range.start.character, d.severity]), [
+        [0, 11, vscode.DiagnosticSeverity.Error],
+        [0, 11, vscode.DiagnosticSeverity.Error],
+        [0, 0, vscode.DiagnosticSeverity.Error],
+        [0, 5, vscode.DiagnosticSeverity.Warning],
+      ]);
+      assert.strictEqual(diagnostics[3].message, warning);
+    });
+
+    test('converts UTF-8 byte columns and does not mistake words in the message for severity', () => {
+      const output = "C:\\work\\main.rb:1:12: syntax error, unexpected ')', ignoring it";
+      const [diagnostic] = parseDiagnostics(output, uri, 'puts "é"; )\n');
+      assert.strictEqual(diagnostic.range.start.character, 10);
+      assert.strictEqual(diagnostic.range.end.character, 11);
+      const [error] = parseDiagnostics('main.rb:1:1: syntax error, unexpected warning', uri);
+      assert.strictEqual(error.severity, vscode.DiagnosticSeverity.Error);
+    });
+
     test('should return no diagnostics for empty output', () => {
       assert.deepStrictEqual(parseDiagnostics('', uri), []);
     });

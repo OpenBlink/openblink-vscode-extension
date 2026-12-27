@@ -167,32 +167,45 @@ export function compile(
 /**
  * @brief Parse mrbc compiler error output into VS Code diagnostics.
  *
- * Each line matching the pattern `filename:line:col: message` is converted
- * into a {@link vscode.Diagnostic} with the appropriate severity
- * (Warning or Error).
+ * Both classic and Prism mrbc emit one `filename:line:col: message` per
+ * diagnostic. mrbc counts columns in UTF-8 bytes; VS Code uses UTF-16.
  *
  * @param errorOutput  Raw stderr output from the mrbc compiler.
  * @param documentUri  URI of the source document (used for range positioning).
+ * @param source  Ruby source, when available, for byte-to-character conversion.
  * @returns Array of VS Code diagnostic objects.
  */
 export function parseDiagnostics(
   errorOutput: string,
-  _documentUri: vscode.Uri
+  _documentUri: vscode.Uri,
+  source?: string,
 ): vscode.Diagnostic[] {
   const diagnostics: vscode.Diagnostic[] = [];
-  const lines = errorOutput.split('\n');
+  const sourceLines = source?.split('\n');
+  const byteLines = new Map<number, Buffer>();
 
-  for (const line of lines) {
-    // mrbc error format: "filename:line:col: message"
-    const match = line.match(/^[^:]+:(\d+):(\d+):\s*(.+)$/);
+  for (const line of errorOutput.split(/\r?\n/)) {
+    const match = line.match(/^.+?:(\d+):(\d+):[ \t]*(\S.*)$/);
     if (match) {
-      const lineNum = Math.max(0, parseInt(match[1], 10) - 1);
-      // mrbc columns are 1-indexed; VS Code Range columns are 0-indexed
-      const colNum = Math.max(0, parseInt(match[2], 10) - 1);
+      const lineNum = Math.max(0, Number(match[1]) - 1);
+      const byteColumn = Math.max(0, Number(match[2]) - 1);
+      if (!Number.isSafeInteger(lineNum) || !Number.isSafeInteger(byteColumn)) { continue; }
       const message = match[3].trim();
+      const sourceLine = sourceLines?.[lineNum];
+      let colNum = byteColumn;
+      if (sourceLine !== undefined) {
+        let bytes = byteLines.get(lineNum);
+        if (!bytes) {
+          bytes = Buffer.from(sourceLine);
+          byteLines.set(lineNum, bytes);
+        }
+        colNum = bytes.toString('utf8', 0, byteColumn).length;
+      }
 
-      const range = new vscode.Range(lineNum, colNum, lineNum, colNum + 1);
-      const severity = message.toLowerCase().includes('warning')
+      const character = sourceLine?.codePointAt(colNum);
+      const width = character !== undefined && character > 0xffff ? 2 : 1;
+      const range = new vscode.Range(lineNum, colNum, lineNum, colNum + width);
+      const severity = /^(?:(?:syntax|generator) )?warning(?:[:,]|$)/i.test(message)
         ? vscode.DiagnosticSeverity.Warning
         : vscode.DiagnosticSeverity.Error;
 
