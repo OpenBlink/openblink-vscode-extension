@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ### Changed
 - **mruby 4.1.1** — Rebuilt the bundled mrbc WASM compiler with the Prism parser and upstream compiler security fixes. It emits **RITE0400** bytecode. **Compatibility note:** devices must run mruby/c release4.0.0 or later; older mruby/c VMs reject RITE0400 with a bytecode version mismatch.
 - **mruby/c release4.0.0 documentation alignment** — Generic board config, sample, and reference now describe the mruby/c release4.0.0 standard library, including pattern matching (`case`/`in`), `Hash#fetch`, `Hash#deconstruct_keys`, `Array#deconstruct`, and `Array#[]` with a Range.
-- **Emscripten 7.0.1** — `vendor/emsdk`, `Makefile`, and CI/release workflows bumped from 7.0.0 to 7.0.1.
+- **Emscripten 7.0.5** — Updated the SDK, Makefile, and WASM build and release workflows; rebuilt bundled mrbc without changing the mruby version or bytecode format.
 - **mruby build config cleanup** — Removed `conf.disable_presym` (removed upstream in mruby 4.0: `MRB_NO_PRESYM` gone, presym always enabled), deprecated `-sWASM_BIGINT`, and `-sDISABLE_EXCEPTION_CATCHING` (meaningless for C-only link).
 - **Node.js 24 and TypeScript 7.1** — The minimum VS Code version is now 1.123.0. CI and release tooling use Node.js 24. TypeScript 7.1.2 and ts-loader 10 replace the classic compiler stack, with type-aware Oxlint replacing ESLint.
 - **Dependency updates** — Updated webpack, the MCP SDK, Electron test tooling, Open VSX tooling, and pinned GitHub Actions. Refreshed the lockfiles to pick up patched transitive dependencies.

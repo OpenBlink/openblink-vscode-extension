@@ -4,7 +4,7 @@ MRuby::Build.new('emscripten') do |conf|
   # Output directory for mrbc.js and mrbc.wasm
   conf.build_dir = File.expand_path('resources/wasm_build', __dir__)
 
-  # Compiler settings (Emscripten 7.0.1)
+  # Compiler settings (Emscripten 7.0.5)
   conf.cc.command = 'emcc'
   conf.cxx.command = 'em++'
   conf.linker.command = 'emcc'

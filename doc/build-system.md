@@ -20,7 +20,7 @@ cd openblink-vscode-extension
 # Or initialize submodules in an existing clone
 git submodule update --init --recursive
 
-# Install and activate Emscripten 7.0.1
+# Install and activate Emscripten 7.0.5
 make setup-emsdk
 
 # Activate Emscripten in your shell
@@ -74,7 +74,7 @@ The mruby cross-compilation is configured in `mruby_build_config.rb`:
 | Target | Description |
 |--------|-------------|
 | `all` (default) | Build mrbc |
-| `setup-emsdk` | Install and activate Emscripten 7.0.1 |
+| `setup-emsdk` | Install and activate Emscripten 7.0.5 |
 | `mrbc` | Build mrbc with prerequisite checks |
 | `clean` | Remove all build artifacts |
 | `rebuild` | Clean and rebuild all |
@@ -82,7 +82,12 @@ The mruby cross-compilation is configured in `mruby_build_config.rb`:
 
 ## Emscripten Version Notes
 
-Currently on Emscripten 7.0.1 (upgraded from 5.0.5 via 7.0.0). Historical migration notes:
+Currently on Emscripten 7.0.5. The [Emscripten release notes](https://github.com/emscripten-core/emscripten/blob/7.0.5/ChangeLog.md) and [SDK changes](https://github.com/emscripten-core/emsdk/compare/7.0.1...7.0.5) were reviewed for the upgrade:
+
+- 7.0.5 avoids the Binaryen mismatch warnings in 7.0.2/7.0.3 and the incorrect version header in 7.0.4. The SDK also checks download sizes and removes partial installs.
+- No new flags are needed. mrbc is a Node-only C build using Make/Rake and `emmalloc`; it does not use SCons, graphics APIs, the `-jsD` option, mimalloc, or the `emrun` web server. SDK changes for Bazel, browser setup, additional host architectures, and building LLVM itself do not affect this build.
+
+Historical migration notes:
 
 - **Flag syntax**: Use `-sFLAG=value` (without space after `-s`)
 - **5.0.x**: LLVM 21.x, `WASM_OBJECT_FILES` removed, `FS.write` accepts only TypedArray, C++ exceptions thrown as CppException objects
