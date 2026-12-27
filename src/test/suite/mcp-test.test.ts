@@ -265,6 +265,38 @@ suite('MCP IPC', () => {
     }
   });
 
+  test('accepts fresh legacy requests without overriding explicit expiry', async () => {
+    const ipc = join(dir, 'ipc');
+    await fs.mkdir(ipc);
+    const subscriptions: { dispose(): void }[] = [];
+    const dispatched: string[] = [];
+    const now = new Date().toISOString();
+    const requests = [
+      { requestId: 'scan_a1', timestamp: now },
+      { requestId: 'scan_a2', timestamp: '2000-01-01T00:00:00Z' },
+      { requestId: 'scan_a3', timestamp: 'invalid' },
+      { requestId: 'scan_a4', timestamp: now, expiresAt: Date.now() - 1000 },
+      { requestId: 'scan_a5', timestamp: now, expiresAt: null },
+    ];
+    for (const request of requests) {
+      await fs.writeFile(join(ipc, `command-${request.requestId}.json`), JSON.stringify({ type: 'scan', ...request }));
+    }
+    bridge.onCommand(async ({ requestId }) => { dispatched.push(requestId); });
+    try {
+      bridge.initialize({ storageUri: vscode.Uri.file(dir), subscriptions } as vscode.ExtensionContext);
+      for (let attempt = 0; attempt < 100; attempt++) {
+        if (!(await fs.readdir(ipc)).some(name => name.startsWith('command-scan_'))) {
+          assert.deepStrictEqual(dispatched, ['scan_a1']);
+          return;
+        }
+        await delay(20);
+      }
+      assert.fail('Legacy requests were not processed');
+    } finally {
+      for (const subscription of subscriptions) { subscription.dispose(); }
+    }
+  });
+
   test('replaces stale build diagnostics and writes the result for missing MCP source', async () => {
     const subscriptions: { dispose(): void }[] = [];
     bridge.initialize({ storageUri: vscode.Uri.file(dir), subscriptions } as vscode.ExtensionContext);

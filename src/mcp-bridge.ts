@@ -140,6 +140,7 @@ export interface McpBuildStatus {
 
 /** @brief Name of the IPC subdirectory created inside the extension workspaceStorage. */
 const IPC_DIR = 'ipc';
+const LEGACY_REQUEST_TTL = 120_000;
 const IPC_ARTIFACT_TTL = 5 * 60_000;
 const IPC_CLEANUP_INTERVAL = 60_000;
 let stopIpcCleanup: (() => void) | undefined;
@@ -925,9 +926,12 @@ function watchRequests<T extends { requestId: string }>(
         return;
       }
       try {
-        const request = JSON.parse(await fs.promises.readFile(claimed, 'utf-8')) as (T & { expiresAt: number }) | null;
+        const request = JSON.parse(await fs.promises.readFile(claimed, 'utf-8')) as (T & { expiresAt?: number; timestamp?: string }) | null;
+        const expiresAt = request?.expiresAt === undefined && typeof request?.timestamp === 'string'
+          ? Date.parse(request.timestamp) + LEGACY_REQUEST_TTL
+          : request?.expiresAt;
         if (!disposed && enabled && request?.requestId === requestId &&
-            Number.isSafeInteger(request.expiresAt) && request.expiresAt > Date.now() &&
+            typeof expiresAt === 'number' && Number.isSafeInteger(expiresAt) && expiresAt > Date.now() &&
             markRequestHandled(requestId)) {
           await dispatch(request);
         }
