@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 ## [Unreleased]
 
 ### Changed
-- **mruby 4.0.0** — `vendor/mruby` updated from 3.4.0 to 4.0.0. The bundled mrbc WASM compiler now emits **RITE0400** bytecode. **Compatibility note:** devices must run mruby/c release4.0.0 or later; older mruby/c VMs reject RITE0400 with a bytecode version mismatch.
+- **mruby 4.1.1** — Rebuilt the bundled mrbc WASM compiler with the Prism parser and upstream compiler security fixes. It emits **RITE0400** bytecode. **Compatibility note:** devices must run mruby/c release4.0.0 or later; older mruby/c VMs reject RITE0400 with a bytecode version mismatch.
 - **mruby/c release4.0.0 documentation alignment** — Generic board config, sample, and reference now describe the mruby/c release4.0.0 standard library, including pattern matching (`case`/`in`), `Hash#fetch`, `Hash#deconstruct_keys`, `Array#deconstruct`, and `Array#[]` with a Range.
 - **Emscripten 7.0.1** — `vendor/emsdk`, `Makefile`, and CI/release workflows bumped from 7.0.0 to 7.0.1.
 - **mruby build config cleanup** — Removed `conf.disable_presym` (removed upstream in mruby 4.0: `MRB_NO_PRESYM` gone, presym always enabled), deprecated `-sWASM_BIGINT`, and `-sDISABLE_EXCEPTION_CATCHING` (meaningless for C-only link).

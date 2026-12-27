@@ -4,9 +4,11 @@ This document describes how the mruby bytecode compiler (mrbc) works within the 
 
 ## Overview
 
-The extension uses Emscripten-compiled mrbc (mruby 4.0.0) running as WebAssembly in the Node.js extension host. The MODULARIZE pattern provides safe, isolated module instances without `eval()`.
+The extension uses Emscripten 7.0.1 to build mrbc (mruby 4.1.1, with the Prism parser) for WebAssembly in the Node.js extension host. The MODULARIZE pattern provides safe, isolated module instances without `eval()`.
 
 Compiled output uses the **RITE0400** bytecode format, which requires devices running mruby/c release4.0.0 or later; older mruby/c VMs reject it with a bytecode version mismatch. mrbc is invoked with `--remove-lv`, which strips the LVAR section (local variable names) to shrink the BLE payload; mruby/c never reads that section, so execution is unaffected.
+
+The [mruby 4.1 release notes](https://github.com/mruby/mruby/blob/4.1.1/NEWS.md) describe the replacement of Lrama with Prism in 4.1.0 and the compiler and runtime fixes in 4.1.1. This build adopts Prism and the compiler fixes, including corrected code generation for `__ENCODING__`. It does not bundle the new runtime gems, C APIs, or VM changes: the extension ships only mrbc, and the firmware determines which Ruby features are available. For example, the ability to compile regular expression literals does not add `Regexp` to a device.
 
 ## Loading Flow
 
@@ -77,10 +79,11 @@ The WASM module uses Emscripten's MEMFS (in-memory virtual filesystem):
 
 ## Error Handling
 
-mrbc error output format: `filename:line:col: message`
+mrbc emits one `filename:line:col: message` per diagnostic. Prism can emit several diagnostics for one syntax error.
+mrbc only prints warnings in verbose mode, which also dumps the AST and bytecode disassembly. The extension keeps normal mode.
 
 The extension parses this into VS Code Diagnostics:
-- Both line and column numbers are converted from 1-indexed (mrbc output) to 0-indexed (VS Code `Range`)
+- Lines and columns are converted from 1-indexed to 0-indexed; UTF-8 byte columns are converted to VS Code's UTF-16 character offsets
 - Errors appear inline in the editor
 - Problems panel shows all compile errors
 - AI tools (Windsurf Cascade) can reference diagnostics for fix suggestions
@@ -90,5 +93,5 @@ The extension parses this into VS Code Diagnostics:
 
 ```
 [COMPILE] success: 12.5ms, size: 256 bytes
-[COMPILE] error: temp_input.rb:3:0: syntax error, unexpected end-of-input
+temp_input.rb:1:6: syntax error, unexpected end-of-input; expected a `)` to close the arguments
 ```
