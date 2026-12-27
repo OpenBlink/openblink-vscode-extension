@@ -4,12 +4,60 @@
  */
 
 import * as assert from 'assert';
+import * as fs from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import * as vscode from 'vscode';
 import { buildAndBlink } from '../../build-pipeline';
+import { initCompiler } from '../../compiler';
 import { ExtensionState } from '../../extension-state';
 import { ManualSaveMarkers } from '../../manual-save';
+import { MetricsTreeProvider } from '../../ui-manager';
 
 suite('Manual save', () => {
+  test('flashes a queued save to the slot selected when it was queued', async () => {
+    await initCompiler(vscode.Uri.file(resolve(__dirname, '../../..')));
+    const dir = await fs.mkdtemp(join(tmpdir(), 'openblink-manual-slot-'));
+    const state = new ExtensionState();
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const slots: number[] = [];
+    const program = {
+      async writeAsync(packet: Buffer) {
+        if (packet[1] !== 'P'.charCodeAt(0)) { return; }
+        slots.push(packet[6]);
+        if (slots.length === 1) {
+          started.resolve();
+          await release.promise;
+        }
+      },
+    };
+    state.bleManager = {
+      getProgramCharacteristic: () => program,
+      isConnected: true,
+      negotiatedMTU: 64,
+    } as unknown as ExtensionState['bleManager'];
+    state.metricsProvider = new MetricsTreeProvider();
+    try {
+      const firstFile = vscode.Uri.file(join(dir, 'first.rb'));
+      const queuedFile = vscode.Uri.file(join(dir, 'queued.rb'));
+      await Promise.all([fs.writeFile(firstFile.fsPath, 'puts 1'), fs.writeFile(queuedFile.fsPath, 'puts 2')]);
+      state.currentSlot = 2;
+      const first = buildAndBlink(state, firstFile);
+      await Promise.race([started.promise, first.then(result => assert.fail(`Transfer did not start: ${result.error}`))]);
+      state.currentSlot = 1;
+      const queued = buildAndBlink(state, queuedFile, { coalesceSave: true });
+      state.currentSlot = 2;
+      release.resolve();
+      assert.deepStrictEqual(await Promise.all([first, queued]), [{ success: true }, { success: true }]);
+      assert.deepStrictEqual(slots, [2, 1]);
+      assert.strictEqual(state.currentSlot, 2);
+    } finally {
+      release.resolve();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
   test('replaces timers per URI and cancels them on consumption and disposal', () => {
     const timers: Array<{ expire: () => void; cancelled: boolean }> = [];
     const markers = new ManualSaveMarkers(expire => {

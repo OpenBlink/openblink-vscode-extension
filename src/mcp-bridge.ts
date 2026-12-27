@@ -880,29 +880,45 @@ export function onCommand(callback: (command: McpCommand) => Promise<void>): voi
  */
 function startTriggerWatcher(): void {
   if (triggerWatcher) { return; }
-  triggerWatcher = watchRequests<McpBuildTrigger>('trigger', async trigger => {
-    if (!onTriggerCallback) { return; }
-    try {
-      const folders = vscode.workspace.workspaceFolders;
-      if (!folders?.length) { throw new Error('No workspace is open'); }
-      if (trigger.file !== undefined) {
-        const root = folders[0].uri.fsPath;
-        await onTriggerCallback(path.join(root, trigger.file), trigger.requestId, root);
-        return;
-      }
-      const sourceFile = vscode.workspace.getConfiguration('openblink').get<string>('sourceFile') ?? 'app.rb';
-      const source = await resolveConfiguredSource(sourceFile, folders);
-      if ('uri' in source) {
-        await onTriggerCallback(source.uri.fsPath, trigger.requestId, source.folder.uri.fsPath);
-      } else {
-        throw new Error(source.reason === 'ambiguous'
-          ? 'The configured Ruby source matches multiple workspace folders. Select the source file again.'
-          : 'Select a Ruby source file in the workspace before building.');
-      }
-    } catch (error) {
-      writeBuildResult({ requestId: trigger.requestId, success: false, error: errorMessage(error) });
+  triggerWatcher = watchRequests<McpBuildTrigger>('trigger', handleBuildRequest);
+}
+
+export async function handleBuildRequest(
+  trigger: McpBuildTrigger,
+  folders = vscode.workspace.workspaceFolders,
+  sourceFile = vscode.workspace.getConfiguration('openblink').get<string>('sourceFile') ?? 'app.rb',
+): Promise<void> {
+  const dispatch = onTriggerCallback;
+  if (!dispatch) { return; }
+  try {
+    if (!folders?.length) { throw new Error('No workspace is open'); }
+    if (trigger.file !== undefined) {
+      const root = folders[0].uri.fsPath;
+      await dispatch(path.join(root, trigger.file), trigger.requestId, root);
+      return;
     }
-  });
+    const source = await resolveConfiguredSource(sourceFile, folders);
+    if ('reason' in source) {
+      const ambiguous = source.reason === 'ambiguous';
+      const message = ambiguous
+        ? 'The configured Ruby source matches multiple workspace folders. Select the source file again.'
+        : 'Select a Ruby source file in the workspace before building.';
+      const code = ambiguous ? 'AMBIGUOUS_SOURCE' : 'FILE_NOT_FOUND';
+      updateBuildResult(false, message);
+      writeBuildDiagnostics({
+        timestamp: new Date().toISOString(),
+        file: sourceFile,
+        success: false,
+        errors: [{ line: 0, column: 0, message, severity: 'error', code }],
+        suggestions: ['Select a Ruby source file in the workspace'],
+      });
+      writeBuildResult({ requestId: trigger.requestId, success: false, error: message });
+      return;
+    }
+    await dispatch(source.uri.fsPath, trigger.requestId, source.folder.uri.fsPath);
+  } catch (error) {
+    writeBuildResult({ requestId: trigger.requestId, success: false, error: errorMessage(error) });
+  }
 }
 
 // ----------------------------------------------------------------------------

@@ -22,7 +22,8 @@ interface BuildOptions { silent?: boolean; workspaceRoot?: string; coalesceSave?
 const MAX_PENDING_MANUAL_BUILDS = 16;
 const pendingManualBuilds = new WeakMap<ExtensionState, Map<string, {
   uri: vscode.Uri;
-  options: BuildOptions;
+  workspaceRoot?: string;
+  slot: number;
   result: ReturnType<typeof Promise.withResolvers<BuildResult>>;
 }>>();
 
@@ -60,7 +61,7 @@ export async function buildAndBlink(state: ExtensionState, sourceUri: vscode.Uri
         return { success: false, error };
       }
       const result = Promise.withResolvers<BuildResult>();
-      queue.set(key, { uri: sourceUri, options, result });
+      queue.set(key, { uri: sourceUri, workspaceRoot: options.workspaceRoot, slot: state.currentSlot, result });
       return result.promise;
     }
     ui.log('[SYSTEM] Build already in progress, skipping.');
@@ -69,18 +70,24 @@ export async function buildAndBlink(state: ExtensionState, sourceUri: vscode.Uri
     }
     return { success: false, error: 'Build already in progress' };
   }
+  return runBuildAndDrain(state, sourceUri, options?.workspaceRoot);
+}
+
+async function runBuildAndDrain(
+  state: ExtensionState, sourceUri: vscode.Uri, workspaceRoot?: string, slot?: number,
+): Promise<BuildResult> {
   state.isBuilding = true;
   try {
-    return await buildAndBlinkInner(state, sourceUri, options?.workspaceRoot);
+    return await buildAndBlinkInner(state, sourceUri, workspaceRoot, slot);
   } finally {
     state.isBuilding = false;
     const queue = pendingManualBuilds.get(state);
     const next = queue?.entries().next().value;
     if (queue && next) {
-      const [key, { uri, options, result }] = next;
+      const [key, pending] = next;
       queue.delete(key);
       if (queue.size === 0) { pendingManualBuilds.delete(state); }
-      void buildAndBlink(state, uri, options).then(result.resolve, result.reject);
+      void runBuildAndDrain(state, pending.uri, pending.workspaceRoot, pending.slot).then(pending.result.resolve, pending.result.reject);
     }
   }
 }
@@ -96,11 +103,13 @@ export async function buildAndBlink(state: ExtensionState, sourceUri: vscode.Uri
  * @param state      Shared extension state.
  * @param sourceUri  URI of the Ruby source file to compile.
  * @param workspaceRoot Canonical containment boundary for MCP builds.
+ * @param slot        Captured slot for a queued manual save.
  */
 async function buildAndBlinkInner(
   state: ExtensionState,
   sourceUri: vscode.Uri,
-  workspaceRoot?: string
+  workspaceRoot?: string,
+  slot?: number,
 ): Promise<{ success: boolean; error?: string; diagnostics?: string[] }> {
   const filePath = sourceUri.fsPath;
   const errors: Array<{ line: number; column: number; message: string; severity: 'error' | 'warning'; code?: string }> = [];
@@ -200,7 +209,7 @@ async function buildAndBlinkInner(
   const transferStart = performance.now();
   state.bleManager.isTransferring = true;
   try {
-    await sendFirmware(programChar, result.bytecode, state.currentSlot, state.bleManager.negotiatedMTU, (msg) => ui.log(msg));
+    await sendFirmware(programChar, result.bytecode, slot ?? state.currentSlot, state.bleManager.negotiatedMTU, (msg) => ui.log(msg));
     const transferTime = performance.now() - transferStart;
 
     const metrics: MetricsData = {

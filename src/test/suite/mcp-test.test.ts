@@ -374,6 +374,48 @@ suite('MCP IPC', () => {
     }
   });
 
+  test('replaces stale build diagnostics when a configured source is missing or ambiguous', async () => {
+    const subscriptions: { dispose(): void }[] = [];
+    const folders = ['first', 'second'].map((name, index) => ({ uri: vscode.Uri.file(join(dir, name)), name, index }));
+    const ipc = join(dir, 'ipc');
+    for (const { uri } of folders) {
+      await fs.mkdir(uri.fsPath);
+      await fs.writeFile(join(uri.fsPath, 'ambiguous.rb'), '');
+    }
+    const dispatched: string[] = [];
+    bridge.onBuildTrigger(async file => { dispatched.push(file); });
+    bridge.initialize({ storageUri: vscode.Uri.file(dir), subscriptions } as vscode.ExtensionContext);
+    try {
+      for (const [source, requestId, code, message] of [
+        ['missing.rb', 'build_a0', 'FILE_NOT_FOUND', /Select a Ruby source file/],
+        ['ambiguous.rb', 'build_a1', 'AMBIGUOUS_SOURCE', /multiple workspace folders/],
+      ] as const) {
+        bridge.writeBuildDiagnostics({
+          timestamp: new Date(0).toISOString(), file: 'stale.rb', success: false,
+          errors: [{ line: 1, column: 2, message: 'stale', severity: 'error' }],
+        });
+        await bridge.flushAll();
+        await bridge.handleBuildRequest({ requestId }, folders, source);
+        await bridge.flushAll();
+        const result = JSON.parse(await fs.readFile(join(ipc, `result-${requestId}.json`), 'utf8'));
+        assert.strictEqual(result.requestId, requestId);
+        assert.strictEqual(result.success, false);
+        assert.match(result.error, message);
+        const diagnostics = JSON.parse(await fs.readFile(join(ipc, 'build-diagnostics.json'), 'utf8'));
+        assert.strictEqual(diagnostics.file, source);
+        assert.strictEqual(diagnostics.success, false);
+        assert.deepStrictEqual(diagnostics.errors, [
+          { line: 0, column: 0, message: result.error, severity: 'error', code },
+        ]);
+      }
+      await bridge.handleBuildRequest({ requestId: 'build_a2', file: 'ambiguous.rb' }, folders);
+      assert.deepStrictEqual(dispatched, [join(folders[0].uri.fsPath, 'ambiguous.rb')]);
+      await bridge.flushAll();
+    } finally {
+      for (const subscription of subscriptions) { subscription.dispose(); }
+    }
+  });
+
   test('gives filesystem guidance when the IPC path cannot be written', async () => {
     const blocked = join(dir, 'not-a-directory');
     await fs.writeFile(blocked, '');
