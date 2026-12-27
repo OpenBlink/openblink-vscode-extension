@@ -354,11 +354,8 @@ export function activate(context: vscode.ExtensionContext) {
         mcpBridge.updateStatus({ slot: state.currentSlot });
       }
       if (e.affectsConfiguration('openblink.board')) {
-        const boards = boardManager.getBoards();
-        const boardName = vscode.workspace.getConfiguration('openblink').get<string>('board') ?? '';
-        const found = boards.find(b => b.name === boardName);
+        const found = boardManager.restoreConfiguredBoard();
         if (found) {
-          boardManager.setCurrentBoard(found);
           state.tasksProvider.update({ boardName: found.displayName });
           state.boardReferenceProvider.updateReference(boardManager.getLocalizedReferencePath(found));
           mcpBridge.updateBoardStatus({

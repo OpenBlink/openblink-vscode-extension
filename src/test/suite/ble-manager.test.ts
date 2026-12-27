@@ -102,6 +102,58 @@ suite('BLE scanning', () => {
 });
 
 suite('BLE connection ownership', () => {
+  test('decodes split console UTF-8 but discards unfinished bytes on disconnect', async () => {
+    const adapter = Object.assign(new EventEmitter(), {
+      state: 'poweredOn' as const, initialized: true, scanning: false,
+      startScanningAsync: async () => {}, stopScanningAsync: async () => {},
+    });
+    const make = (id: string) => {
+      const consoleChar = Object.assign(new EventEmitter(), {
+        uuid: BLE_CONSTANTS.OPENBLINK_CONSOLE_CHARACTERISTIC_UUID, subscribeAsync: async () => {},
+      });
+      return Object.assign(new EventEmitter(), {
+        id, consoleChar, advertisement: { localName: id }, mtu: 23, state: 'disconnected',
+        async connectAsync() { this.state = 'connected'; },
+        async disconnectAsync() { this.state = 'disconnected'; },
+        async discoverSomeServicesAndCharacteristicsAsync() {
+          return { characteristics: [
+            consoleChar,
+            { uuid: BLE_CONSTANTS.OPENBLINK_PROGRAM_CHARACTERISTIC_UUID },
+            { uuid: BLE_CONSTANTS.OPENBLINK_MTU_CHARACTERISTIC_UUID, readAsync: async () => Buffer.from([23, 0]) },
+          ] };
+        },
+      });
+    };
+    const first = make('first');
+    const second = make('second');
+    const manager = new BleManager(() => adapter);
+    const output: string[] = [];
+    manager.onConsoleOutput(text => output.push(text));
+    try {
+      await manager.startScan();
+      adapter.emit('discover', first);
+      adapter.emit('discover', second);
+      await manager.connectById(first.id);
+      for (const text of ['あ', '😀']) {
+        const bytes = Buffer.from(text);
+        for (let offset = 1; offset < bytes.length; offset++) {
+          first.consoleChar.emit('data', bytes.subarray(0, offset));
+          assert.deepStrictEqual(output, []);
+          first.consoleChar.emit('data', bytes.subarray(offset));
+          assert.deepStrictEqual(output.splice(0), [text]);
+        }
+      }
+      first.consoleChar.emit('data', Buffer.from([0xf0, 0x9f]));
+      await manager.disconnect();
+      await manager.connectById(second.id);
+      first.consoleChar.emit('data', Buffer.from([0x98, 0x80]));
+      second.consoleChar.emit('data', Buffer.from('next'));
+      assert.deepStrictEqual(output, ['next']);
+    } finally {
+      await manager.dispose();
+    }
+  });
+
   test('runs one heartbeat per connection and ignores settlement from an old connection', async () => {
     const adapter = Object.assign(new EventEmitter(), {
       state: 'poweredOn' as const, initialized: true, scanning: false,

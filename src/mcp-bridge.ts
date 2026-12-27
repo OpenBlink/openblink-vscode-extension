@@ -51,6 +51,7 @@ import * as vscode from 'vscode';
 import { ConnectionState, MetricsData, MetricsStats, getMcpStatusDebounce, getMcpConsoleDebounce } from './types';
 import { getConsoleLog, log } from './ui-manager';
 import { errorMessage } from './error-utils';
+import { resolveConfiguredSource } from './source-file';
 
 // ============================================================================
 // Command Types
@@ -146,7 +147,7 @@ const IPC_CLEANUP_INTERVAL = 60_000;
 let stopIpcCleanup: (() => void) | undefined;
 
 function isProcessAlive(pid: number): boolean {
-  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) { return true; }
+  if (!Number.isSafeInteger(pid) || pid <= 0 || pid > 0x7fffffff) { return false; }
   try {
     process.kill(pid, 0);
     return true;
@@ -165,17 +166,24 @@ function startIpcCleanup(): void {
     if (stopped || running) { return; }
     running = true;
     try {
-      const cutoff = Date.now() - IPC_ARTIFACT_TTL;
+      const now = Date.now();
+      const cutoff = now - IPC_ARTIFACT_TTL;
       for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
         if (stopped) { return; }
         if (!entry.isFile()) { continue; }
-        const claim = /^(?:command|trigger)-[a-z]+_[a-f0-9-]+\.json\.processing\.([1-9]\d*)$/.exec(entry.name);
+        const claim = /^(?:command|trigger)-[a-z]+_[a-f0-9-]+\.json\.processing\.(.*)$/s.exec(entry.name);
         const result = /^(?:command-result|result)-[a-z]+_[a-f0-9-]+\.json$/.test(entry.name);
         if (!result && !claim) { continue; }
         const file = path.join(dir, entry.name);
         try {
-          if ((await fs.promises.lstat(file)).mtimeMs <= cutoff && !stopped &&
-              (!claim || !isProcessAlive(Number(claim[1])))) {
+          const { mtimeMs } = await fs.promises.lstat(file);
+          if (stopped) { return; }
+          if (mtimeMs > now) {
+            log(`[MCP] Skipping cleanup of ${entry.name}: file modification time is in the future`);
+            continue;
+          }
+          const owner = claim?.[1];
+          if (mtimeMs <= cutoff && (!owner || !/^[1-9]\d*$/.test(owner) || !isProcessAlive(Number(owner)))) {
             await fs.promises.unlink(file);
           }
         } catch (error) {
@@ -875,13 +883,22 @@ function startTriggerWatcher(): void {
   triggerWatcher = watchRequests<McpBuildTrigger>('trigger', async trigger => {
     if (!onTriggerCallback) { return; }
     try {
-      const ws = vscode.workspace.workspaceFolders?.[0];
-      if (!ws) { throw new Error('No workspace is open'); }
-      const sourceFile = trigger.file
-        ?? vscode.workspace.getConfiguration('openblink').get<string>('sourceFile')
-        ?? 'app.rb';
-      const root = ws.uri.fsPath;
-      await onTriggerCallback(path.join(root, sourceFile), trigger.requestId, root);
+      const folders = vscode.workspace.workspaceFolders;
+      if (!folders?.length) { throw new Error('No workspace is open'); }
+      if (trigger.file !== undefined) {
+        const root = folders[0].uri.fsPath;
+        await onTriggerCallback(path.join(root, trigger.file), trigger.requestId, root);
+        return;
+      }
+      const sourceFile = vscode.workspace.getConfiguration('openblink').get<string>('sourceFile') ?? 'app.rb';
+      const source = await resolveConfiguredSource(sourceFile, folders);
+      if ('uri' in source) {
+        await onTriggerCallback(source.uri.fsPath, trigger.requestId, source.folder.uri.fsPath);
+      } else {
+        throw new Error(source.reason === 'ambiguous'
+          ? 'The configured Ruby source matches multiple workspace folders. Select the source file again.'
+          : 'Select a Ruby source file in the workspace before building.');
+      }
     } catch (error) {
       writeBuildResult({ requestId: trigger.requestId, success: false, error: errorMessage(error) });
     }

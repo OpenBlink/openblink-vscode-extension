@@ -3,6 +3,7 @@
  * SPDX-FileCopyrightText: Copyright (c) 2026 OpenBlink All Rights Reserved.
  */
 
+import { StringDecoder } from 'node:string_decoder';
 import { EventEmitter } from 'vscode';
 import * as l10n from '@vscode/l10n';
 import type { Peripheral } from '@abandonware/noble';
@@ -618,9 +619,10 @@ export class BleManager {
       this.programCharacteristic = programCharacteristic;
       this.negotiatedMtuCharacteristic = mtuCharacteristic;
       this._negotiatedMTU = mtu;
+      const decoder = new StringDecoder('utf8');
       this.consoleDataHandler = (data: Buffer) => {
-        const value = new TextDecoder().decode(data);
-        this._onConsoleOutput.fire(value);
+        const value = decoder.write(data);
+        if (value) { this._onConsoleOutput.fire(value); }
       };
       consoleCharacteristic.on('data', this.consoleDataHandler);
       committed = true;

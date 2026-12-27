@@ -33,7 +33,7 @@ suite('Manual save', () => {
     assert.strictEqual(markers.take('other'), false);
   });
 
-  test('coalesces same-file saves after a failed build without queueing other requests', async () => {
+  test('queues distinct manual saves in order and coalesces repeated saves after a failed build', async () => {
     const state = new ExtensionState();
     const uri = vscode.Uri.parse('openblink-save-test:/example.rb');
     const other = vscode.Uri.parse('openblink-save-test:/other.rb');
@@ -41,14 +41,16 @@ suite('Manual save', () => {
     const release = Promise.withResolvers<void>();
     const event = new vscode.EventEmitter<vscode.FileChangeEvent[]>();
     const attempts: string[] = [];
+    const paths: string[] = [];
     let contents = 'old';
     const provider = vscode.workspace.registerFileSystemProvider(uri.scheme, {
       onDidChangeFile: event.event,
       watch: () => new vscode.Disposable(() => {}),
       stat: () => ({ type: vscode.FileType.File, ctime: 0, mtime: 0, size: 1 }),
-      readFile: async () => {
+      readFile: async file => {
         const snapshot = contents;
         attempts.push(snapshot);
+        paths.push(file.path);
         if (attempts.length === 1) {
           entered.resolve();
           await release.promise;
@@ -69,11 +71,19 @@ suite('Manual save', () => {
       const next = assert.rejects(buildAndBlink(state, uri, manual), /read: newest/);
       contents = 'newest';
       const last = assert.rejects(buildAndBlink(state, uri, manual), /read: newest/);
-      assert.deepStrictEqual(await buildAndBlink(state, other, manual), { success: false, error: 'Build already in progress' });
+      const nextFile = assert.rejects(buildAndBlink(state, other, manual), /read: newest/);
+      const nextFileAgain = assert.rejects(buildAndBlink(state, other, manual), /read: newest/);
+      const remaining = Array.from({ length: 14 }, (_, index) =>
+        assert.rejects(buildAndBlink(state, uri.with({ path: `/${index}.rb` }), manual), /read: newest/));
+      const overflow = await buildAndBlink(state, uri.with({ path: '/overflow.rb' }), manual);
+      assert.strictEqual(overflow.success, false);
+      assert.ok(overflow.error);
       assert.deepStrictEqual(await buildAndBlink(state, uri, { silent: true }), { success: false, error: 'Build already in progress' });
       release.resolve();
-      await Promise.all([first, next, last]);
-      assert.deepStrictEqual(attempts, ['old', 'newest']);
+      await Promise.all([first, next, last, nextFile, nextFileAgain, ...remaining]);
+      assert.deepStrictEqual(attempts, ['old', ...Array(16).fill('newest')]);
+      assert.deepStrictEqual(paths.slice(0, 3), [uri.path, uri.path, other.path]);
+      assert.ok(!paths.includes('/overflow.rb'));
       assert.strictEqual(state.isBuilding, false);
     } finally {
       release.resolve();

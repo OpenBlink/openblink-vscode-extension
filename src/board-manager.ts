@@ -62,11 +62,7 @@ export function loadBoards(extensionUri: vscode.Uri): Board[] {
     }
   }
 
-  if (boards.length > 0 && !currentBoard) {
-    const inspected = vscode.workspace.getConfiguration('openblink').inspect<string>('board');
-    const savedBoard = inspected?.globalValue ?? inspected?.workspaceValue ?? inspected?.workspaceFolderValue;
-    currentBoard = (savedBoard ? boards.find(b => b.name === savedBoard) : undefined) ?? boards.find(b => b.name === 'generic') ?? null;
-  }
+  restoreConfiguredBoard();
 
   return boards;
 }
@@ -83,20 +79,16 @@ export function getBoards(): Board[] { return boards; }
  */
 export function getCurrentBoard(): Board | null { return currentBoard; }
 
-/**
- * @brief Set the currently selected board.
- *
- * Used when the `openblink.board` configuration is changed externally
- * (e.g. via the Settings UI) to keep internal state in sync.
- *
- * @param board  The board to set as current.
- */
-export function setCurrentBoard(board: Board): void { currentBoard = board; }
+export function restoreConfiguredBoard(): Board | null {
+  const savedBoard = vscode.workspace.getConfiguration('openblink').get<string>('board');
+  currentBoard = boards.find(b => b.name === savedBoard) ?? boards.find(b => b.name === 'generic') ?? null;
+  return currentBoard;
+}
 
 /**
  * @brief Show a QuickPick UI to let the user select a target board.
  *
- * Updates the `openblink.board` global setting on selection.
+ * Updates the workspace board override if present, or the user setting otherwise.
  *
  * @returns The selected {@link Board}, or undefined if cancelled.
  */
@@ -112,8 +104,11 @@ export async function selectBoard(): Promise<Board | undefined> {
   });
 
   if (selected) {
+    const config = vscode.workspace.getConfiguration('openblink');
+    const target = config.inspect('board')?.workspaceValue !== undefined
+      ? vscode.ConfigurationTarget.Workspace : vscode.ConfigurationTarget.Global;
+    await config.update('board', selected.board.name, target);
     currentBoard = selected.board;
-    await vscode.workspace.getConfiguration('openblink').update('board', currentBoard.name, vscode.ConfigurationTarget.Global);
     return currentBoard;
   }
   return undefined;

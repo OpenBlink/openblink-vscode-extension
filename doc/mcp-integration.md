@@ -58,7 +58,8 @@ automatically registered with VS Code Copilot's Agent Mode via the
 
 Run **OpenBlink: Install MCP Server to Workspace** from the Command
 Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`) to write a `.vscode/mcp.json`
-file at the root of the current workspace. This uses the
+file at the root of the current workspace folder. When the workspace
+has multiple folders, select the folder to install into. This uses the
 [VS Code 1.106+ workspace MCP configuration](https://code.visualstudio.com/docs/copilot/customization/mcp-servers)
 schema:
 

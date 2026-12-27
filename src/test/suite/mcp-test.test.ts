@@ -18,7 +18,7 @@ import * as vscode from 'vscode';
 import * as bridge from '../../mcp-bridge';
 import { ExtensionState } from '../../extension-state';
 import { handleMcpBuildTrigger } from '../../mcp-command-handlers';
-import { prepareMcpConfig } from '../../mcp-config-installer';
+import { installMcpToWorkspace, prepareMcpConfig } from '../../mcp-config-installer';
 import { resolveContainedFile } from '../../mcp-paths';
 import { McpStatusTreeProvider } from '../../ui-manager';
 
@@ -41,6 +41,48 @@ suite('MCP configuration', () => {
   test('refuses to produce replacement content for malformed or incompatible configs', () => {
     for (const invalid of ['', '{"servers":', '{"servers":[]}', 'null']) {
       assert.throws(() => prepareMcpConfig(invalid, entry));
+    }
+  });
+
+  test('installs only into the chosen workspace folder and identifies that path in notifications', async () => {
+    const root = await fs.mkdtemp(join(tmpdir(), 'openblink-mcp-config-'));
+    const folders = ['first', 'second'].map((name, index) => ({ uri: vscode.Uri.file(join(root, name)), name, index }));
+    const target = join(folders[1].uri.fsPath, '.vscode', 'mcp.json');
+    const untouched = join(folders[0].uri.fsPath, '.vscode', 'mcp.json');
+    const context = { extensionUri: vscode.Uri.file(root), storageUri: vscode.Uri.file(join(root, 'storage')) } as vscode.ExtensionContext;
+    const messages: string[] = [];
+    const errors: string[] = [];
+    let selection: number | undefined;
+    const interaction = {
+      pick: async (items: { folder: vscode.WorkspaceFolder; description?: string }[]) => {
+        assert.strictEqual(items[1].description, target);
+        return selection === undefined ? undefined : { ...items[selection], label: 'second' };
+      },
+      confirm: async (message: string) => { messages.push(message); return false; },
+      success: (message: string) => messages.push(message),
+      error: (message: string) => errors.push(message),
+      open: async (uri: vscode.Uri) => { assert.strictEqual(uri.fsPath, target); },
+    };
+    try {
+      await installMcpToWorkspace(context, folders, interaction);
+      await assert.rejects(fs.stat(target), { code: 'ENOENT' });
+      selection = 1;
+      await installMcpToWorkspace(context, folders, interaction);
+      const installed = await fs.readFile(target, 'utf8');
+      assert.ok(parse(installed).servers.openblink);
+      assert.ok(messages[0].includes(target));
+      await assert.rejects(fs.stat(untouched), { code: 'ENOENT' });
+
+      await installMcpToWorkspace(context, folders, interaction);
+      assert.ok(messages[1].includes(target));
+      assert.strictEqual(await fs.readFile(target, 'utf8'), installed);
+      await fs.writeFile(target, '{invalid');
+      await installMcpToWorkspace(context, folders, interaction);
+      assert.strictEqual(await fs.readFile(target, 'utf8'), '{invalid');
+      assert.strictEqual(errors.length, 1);
+      assert.ok(errors[0].includes(target));
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
     }
   });
 });
@@ -218,12 +260,17 @@ suite('MCP IPC', () => {
     const deadPid = stop.pid;
     await once(stop, 'exit');
     assert.ok(deadPid);
-    const oldFiles = ['command-result-scan_abcdef.json', 'result-build_abcd.json', `command-scan_abe.json.processing.${deadPid}`];
-    const preserved = [`trigger-build_fff.json.processing.${process.pid}`, 'result-build_aaa.json', 'unrelated.json'];
+    const oldFiles = ['command-result-scan_abcdef.json', 'result-build_abcd.json', `command-scan_abe.json.processing.${deadPid}`,
+      'command-scan_cab.json.processing.broken', 'command-scan_cac.json.processing.0', 'command-scan_cad.json.processing.2147483648'];
+    const future = [`trigger-build_def.json.processing.${process.pid}`, `trigger-build_dea.json.processing.${deadPid}`, 'result-build_acc.json'];
+    const preserved = [`trigger-build_fff.json.processing.${process.pid}`, 'result-build_aaa.json', 'unrelated.json', ...future];
     for (const name of [...oldFiles, ...preserved]) {
       const file = join(ipc, name);
       await fs.writeFile(file, '{}');
-      if (name !== 'result-build_aaa.json') { await fs.utimes(file, new Date(0), new Date(0)); }
+      if (name !== 'result-build_aaa.json') {
+        const time = new Date(future.includes(name) ? Date.now() + 3600_000 : 0);
+        await fs.utimes(file, time, time);
+      }
     }
     const request = async (kind: 'trigger' | 'command', requestId: string, expiresAt?: number) => {
       await fs.writeFile(join(ipc, `${kind}-${requestId}.json`), JSON.stringify({ requestId, expiresAt }));
