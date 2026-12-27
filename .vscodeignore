@@ -25,7 +25,7 @@ node_modules/**
 doc/**
 tsconfig.json
 webpack.config.js
-eslint.config.*
+.oxlintrc.json
 Makefile
 mruby_build_config.rb
 mruby_build_config.rb.lock

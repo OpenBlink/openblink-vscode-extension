@@ -99,7 +99,7 @@ let _noble: NobleWithState | undefined;
 function getNoble(): NobleWithState {
   if (!_noble) {
     try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
+      // oxlint-disable-next-line typescript/no-require-imports
       _noble = require('@abandonware/noble') as NobleWithState;
     } catch (error) {
       throw new Error(
@@ -181,6 +181,8 @@ export class BleManager {
   /** @brief Fires when a new device is discovered during scanning. */
   private readonly _onDeviceDiscovered = new EventEmitter<DeviceInfo>();
   readonly onDeviceDiscovered = this._onDeviceDiscovered.event;
+
+  constructor(private readonly getAdapter = getNoble) {}
 
   /** @brief Current connection state. */
   get connectionState(): ConnectionState { return toPublicState(this.phase); }
@@ -278,7 +280,7 @@ export class BleManager {
    * @throws Error if Bluetooth initialization times out or the adapter is off.
    */
   private async ensureAdapterReady(): Promise<void> {
-    const noble = getNoble();
+    const noble = this.getAdapter();
     this.log(`[BLE] Noble state: ${noble.state}`);
 
     if (noble.state === 'poweredOn') { return; }
@@ -331,8 +333,9 @@ export class BleManager {
     if (this._isScanning) { return; }
 
     await this.ensureAdapterReady();
+    if (this._isScanning) { return; }
 
-    const noble = getNoble();
+    const noble = this.getAdapter();
 
     // Remove our own discover listener to prevent duplicates
     this.removeDiscoverListener();
@@ -342,7 +345,7 @@ export class BleManager {
     this._onScanningStateChanged.fire(true);
     this.log(`[BLE] Bluetooth adapter ready. ${l10n.t('Starting device search...')}`);
 
-    this.discoverHandler = (peripheral: Peripheral) => {
+    const discoverHandler = (peripheral: Peripheral) => {
       if (!this._discoveredDevices.has(peripheral.id)) {
         const info: DeviceInfo = {
           name: peripheral.advertisement.localName || peripheral.id,
@@ -353,12 +356,24 @@ export class BleManager {
         this._onDeviceDiscovered.fire(info);
       }
     };
-    noble.on('discover', this.discoverHandler);
+    this.discoverHandler = discoverHandler;
+    noble.on('discover', discoverHandler);
 
-    await noble.startScanningAsync([BLE_CONSTANTS.OPENBLINK_SERVICE_UUID]);
+    try {
+      await noble.startScanningAsync([BLE_CONSTANTS.OPENBLINK_SERVICE_UUID]);
+    } catch (error) {
+      if (this.discoverHandler === discoverHandler) {
+        this.removeDiscoverListener();
+        this._discoveredDevices.clear();
+        this._isScanning = false;
+        this._onScanningStateChanged.fire(false);
+      }
+      throw error;
+    }
 
+    if (this.discoverHandler !== discoverHandler) { return; }
     this.scanTimer = setTimeout(() => {
-      this.stopScan();
+      void this.stopScan().catch(error => this.log(`[BLE] ${errorMessage(error)}`));
     }, getBleScanTimeout());
   }
 
@@ -373,7 +388,7 @@ export class BleManager {
       this.scanTimer = null;
     }
 
-    const noble = getNoble();
+    const noble = this.getAdapter();
     try {
       await noble.stopScanningAsync();
     } catch {
@@ -797,7 +812,7 @@ export class BleManager {
    */
   private removeDiscoverListener(): void {
     if (this.discoverHandler) {
-      getNoble().removeListener('discover', this.discoverHandler);
+      this.getAdapter().removeListener('discover', this.discoverHandler);
       this.discoverHandler = null;
     }
   }

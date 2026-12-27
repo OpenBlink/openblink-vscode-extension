@@ -906,15 +906,20 @@ function startCommandWatcher(): void {
 
   ensureDir();
   const commandPath = path.join(dir, 'command.json');
+  const claimedPath = path.join(dir, `command.processing.${process.pid}.json`);
 
   const handleCommand = async () => {
     try {
       let raw: string;
       try {
-        raw = await fs.promises.readFile(commandPath, 'utf-8');
-        await fs.promises.unlink(commandPath);
+        await fs.promises.rename(commandPath, claimedPath);
       } catch {
         return; // File already consumed or does not exist
+      }
+      try {
+        raw = await fs.promises.readFile(claimedPath, 'utf-8');
+      } finally {
+        await fs.promises.unlink(claimedPath).catch(() => undefined);
       }
       let command: McpCommand;
       try {

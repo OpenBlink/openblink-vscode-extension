@@ -23,6 +23,7 @@ import { registerCommands } from './commands';
  * printable ASCII and common whitespace) to prevent terminal/prompt injection
  * from malicious BLE devices.
  */
+// oxlint-disable-next-line no-control-regex
 const CONSOLE_CONTROL_CHARS = /[\x00-\x08\x0B-\x1F\x7F]/g;
 
 /**
@@ -82,7 +83,7 @@ export function activate(context: vscode.ExtensionContext) {
   state.bleManager.onConnectionStateChanged((connectionState) => {
     const reconnect = connectionState === 'reconnecting' ? state.bleManager.reconnectInfo : undefined;
     ui.updateStatusBar(connectionState, state.bleManager.deviceName, undefined, state.currentSlot, reconnect);
-    state.tasksProvider.update({ connected: state.bleManager.isConnected });
+    state.tasksProvider.refresh();
     state.deviceInfoProvider.update({
       connected: state.bleManager.isConnected,
       deviceName: state.bleManager.deviceName,

@@ -5,6 +5,7 @@
 
 import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
+import { applyEdits, modify, parse, ParseError, printParseErrorCode } from 'jsonc-parser';
 import * as ui from './ui-manager';
 import * as mcpBridge from './mcp-bridge';
 import { errorMessage } from './error-utils';
@@ -37,6 +38,28 @@ export function buildMcpServerEntry(context: vscode.ExtensionContext, ipcDir: st
   };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+export function prepareMcpConfig(
+  source: string,
+  entry: ReturnType<typeof buildMcpServerEntry>,
+): { content: string; replacing: boolean } {
+  const errors: ParseError[] = [];
+  const parsed: unknown = parse(source, errors, { allowTrailingComma: true });
+  if (errors.length > 0) {
+    throw new Error(`${printParseErrorCode(errors[0].error)} at offset ${errors[0].offset}`);
+  }
+  if (!isRecord(parsed) || (parsed.servers !== undefined && !isRecord(parsed.servers))) {
+    throw new Error('Expected an MCP configuration object with an optional servers object');
+  }
+  const content = applyEdits(source, modify(source, ['servers', 'openblink'], entry, {
+    formattingOptions: { insertSpaces: true, tabSize: 2 },
+  }));
+  return { content, replacing: isRecord(parsed.servers) && Object.hasOwn(parsed.servers, 'openblink') };
+}
+
 /**
  * @brief Install the OpenBlink MCP server into `.vscode/mcp.json`.
  *
@@ -67,53 +90,32 @@ export async function installMcpToWorkspace(context: vscode.ExtensionContext): P
   const mcpConfigUri = vscode.Uri.joinPath(workspaceFolder.uri, '.vscode', 'mcp.json');
   const newEntry = buildMcpServerEntry(context, ipcDir);
 
-  // Try to read the existing mcp.json to preserve other server entries.
-  // Uses a permissive shape (Record<string, unknown>) because the file is
-  // user-editable and may contain arbitrary fields we do not own.
-  let existingConfig: Record<string, unknown> = {};
-  let existed = false;
+  let source = '{}\n';
   try {
     const raw = await vscode.workspace.fs.readFile(mcpConfigUri);
-    existed = true;
-    const parsed = JSON.parse(new TextDecoder().decode(raw));
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      existingConfig = parsed as Record<string, unknown>;
+    source = new TextDecoder().decode(raw);
+  } catch (error) {
+    if (!(error instanceof vscode.FileSystemError) || error.code !== 'FileNotFound') {
+      vscode.window.showErrorMessage(l10n.t('Failed to write .vscode/mcp.json: {0}', errorMessage(error)));
+      return;
     }
-  } catch {
-    // File does not exist or is unparseable — treat as empty.
   }
-
-  // If the file exists and already has an openblink entry, confirm overwrite
-  // to avoid silently clobbering user-customised settings.
-  const existingServers = existingConfig.servers;
-  const hasExisting = existed
-    && existingServers
-    && typeof existingServers === 'object'
-    && !Array.isArray(existingServers)
-    && (existingServers as Record<string, unknown>)['openblink'] !== undefined;
-
-  if (hasExisting) {
-    const overwrite = l10n.t('Overwrite');
-    const cancel = l10n.t('Cancel');
-    const choice = await vscode.window.showWarningMessage(
-      l10n.t('The \'openblink\' entry already exists in .vscode/mcp.json. Overwrite?'),
-      { modal: true },
-      overwrite,
-      cancel,
-    );
-    if (choice !== overwrite) { return; }
-  }
-
-  // Merge: preserve other servers, overwrite/add openblink.
-  const mergedServers: Record<string, unknown> = (existingServers && typeof existingServers === 'object' && !Array.isArray(existingServers))
-    ? { ...(existingServers as Record<string, unknown>) }
-    : {};
-  mergedServers['openblink'] = newEntry;
-
-  const merged: Record<string, unknown> = { ...existingConfig, servers: mergedServers };
-  const content = JSON.stringify(merged, null, 2) + '\n';
 
   try {
+    const { content, replacing } = prepareMcpConfig(source, newEntry);
+
+    if (replacing) {
+      const overwrite = l10n.t('Overwrite');
+      const cancel = l10n.t('Cancel');
+      const choice = await vscode.window.showWarningMessage(
+        l10n.t('The \'openblink\' entry already exists in .vscode/mcp.json. Overwrite?'),
+        { modal: true },
+        overwrite,
+        cancel,
+      );
+      if (choice !== overwrite) { return; }
+    }
+
     // Ensure the .vscode directory exists before writing.
     await vscode.workspace.fs.createDirectory(vscode.Uri.joinPath(workspaceFolder.uri, '.vscode'));
     await vscode.workspace.fs.writeFile(mcpConfigUri, new TextEncoder().encode(content));
@@ -148,7 +150,6 @@ export async function showMcpConfigSnippet(context: vscode.ExtensionContext, ipc
   // Cursor, and Cline.  The `type` field is omitted here because these
   // IDEs default to stdio transport.
   const { type: _type, ...entryWithoutType } = entry;
-  void _type;
   const configSnippet = JSON.stringify({
     mcpServers: { openblink: entryWithoutType },
   }, null, 2);

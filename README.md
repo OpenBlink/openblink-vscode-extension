@@ -126,7 +126,7 @@ These qualities come together to create a **happy hacking experience** for every
 2. Search for **OpenBlink**
 3. Click **Install**
 
-Requires VS Code 1.96.0 or later.
+Requires VS Code 1.123.0 or later.
 
 ## Quick Start
 

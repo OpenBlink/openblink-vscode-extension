@@ -203,6 +203,56 @@ function formatErrorResponse(error: McpError): { content: Array<{ type: 'text'; 
 
 declare const EXTENSION_VERSION: string;
 
+const connectionStatusSchema = z.object({
+  connection: z.object({
+    state: z.enum(['disconnected', 'connecting', 'connected', 'reconnecting']),
+    deviceName: z.string().nullable(),
+    deviceId: z.string().nullable(),
+    mtu: z.number(),
+  }),
+});
+const boardStatusSchema = z.object({
+  board: z.object({ name: z.string(), displayName: z.string(), referencePath: z.string() }).nullable(),
+});
+const metricsStatsSchema = z.object({
+  min: z.number().nullable(), avg: z.number().nullable(), max: z.number().nullable(),
+});
+const metricsStatusSchema = z.object({
+  metrics: z.object({
+    latest: z.object({ compileTime: z.number().optional(), transferTime: z.number().optional(), programSize: z.number().optional() }),
+    stats: z.object({ compile: metricsStatsSchema, transfer: metricsStatsSchema, size: metricsStatsSchema }),
+  }),
+});
+const lastBuildSchema = z.object({ success: z.boolean(), timestamp: z.string() });
+const buildStatusSchema = z.object({
+  isBuilding: z.boolean(),
+  lastBuild: lastBuildSchema.extend({ requestId: z.string(), file: z.string() }).nullable(),
+  queueLength: z.number(),
+});
+const lastBuildStatusSchema = z.object({ lastBuild: lastBuildSchema.nullable() });
+const diagnosticSchema = z.object({ line: z.number(), column: z.number(), message: z.string() });
+const buildDiagnosticsSchema = z.object({
+  timestamp: z.string(),
+  file: z.string(),
+  success: z.boolean(),
+  errors: z.array(diagnosticSchema.extend({ severity: z.enum(['error', 'warning']), code: z.string().optional() })),
+  suggestions: z.array(z.string()).optional(),
+});
+const resultSchema = z.object({ requestId: z.string(), success: z.boolean(), error: z.string().optional() });
+const buildResultSchema = resultSchema.extend({
+  compileTime: z.number().optional(),
+  transferTime: z.number().optional(),
+  programSize: z.number().optional(),
+  errorCode: z.enum(ErrorCode).optional(),
+  compiledWithoutTransfer: z.boolean().optional(),
+});
+const commandResultSchema = resultSchema.extend({
+  devices: z.array(z.object({ id: z.string(), name: z.string(), rssi: z.number().optional() })).optional(),
+  deviceName: z.string().optional(),
+  mtu: z.number().optional(),
+  diagnostics: z.array(diagnosticSchema.extend({ severity: z.string() })).optional(),
+});
+
 // ============================================================================
 // IPC Directory
 // ============================================================================
@@ -228,7 +278,7 @@ function getIpcDir(): string {
 }
 
 /** @brief Safely read and parse a JSON file.  Returns `null` on any error. */
-function readJsonFile<T>(filePath: string): T | null {
+function readJsonFile<T>(filePath: string, schema: z.ZodType<T>): T | null {
   try {
     if (!fs.existsSync(filePath)) { return null; }
     const raw = fs.readFileSync(filePath, 'utf-8');
@@ -236,7 +286,10 @@ function readJsonFile<T>(filePath: string): T | null {
     // atomic rename.  The extension bridge DOES use atomic rename, so this is
     // primarily defensive for older extensions.
     if (raw.length === 0) { return null; }
-    return JSON.parse(raw);
+    const parsed = schema.safeParse(JSON.parse(raw));
+    if (parsed.success) { return parsed.data; }
+    debug(`readJsonFile(${path.basename(filePath)}): invalid IPC data`);
+    return null;
   } catch (err) {
     debug(`readJsonFile(${path.basename(filePath)}) error: ${errorMessage(err)}`);
     return null;
@@ -282,7 +335,7 @@ function writeJsonFile<T>(filePath: string, data: T): boolean {
  * @brief Poll for a result file with timeout and optional cancellation check.
  *
  * Iteration notes:
- *   - On each tick, reads the result file and checks `idField === requestId`.
+ *   - On each tick, reads the result file and checks its request ID.
  *     If a stale result file (from a previous request) is present, this
  *     check skips it without deleting so it can be reconciled later.
  *   - `fs.unlinkSync` is called once the matching result is found to make
@@ -291,12 +344,12 @@ function writeJsonFile<T>(filePath: string, data: T): boolean {
  *   - Cancellation is evaluated *before* each sleep and again *after*, so
  *     a cancel request is observed within one poll interval.
  */
-async function pollForResult<T>(
+async function pollForResult<T extends { requestId: string }>(
   resultPath: string,
+  schema: z.ZodType<T>,
   timeout: number,
   pollInterval: number,
   requestId: string,
-  idField: keyof T,
   isCancelled?: () => boolean,
 ): Promise<T | null> {
   debug(`pollForResult: waiting for ${requestId} at ${path.basename(resultPath)} (timeout=${timeout}ms, interval=${pollInterval}ms)`);
@@ -310,20 +363,41 @@ async function pollForResult<T>(
     }
     await new Promise(resolve => setTimeout(resolve, pollInterval));
     iterations++;
-    const result = readJsonFile<T>(resultPath);
+    const result = readJsonFile(resultPath, schema);
     if (result) {
-      if ((result[idField] as unknown) === requestId) {
+      if (result.requestId === requestId) {
         try { fs.unlinkSync(resultPath); } catch { /* ignore */ }
         debug(`pollForResult: matched ${requestId} in ${Date.now() - start}ms (${iterations} polls)`);
         return result;
       } else if (!sawForeignResult) {
         sawForeignResult = true;
-        debug(`pollForResult: saw foreign result (${String((result as Record<string, unknown>)[idField as string])}) while waiting for ${requestId}`);
+        debug(`pollForResult: saw foreign result (${result.requestId}) while waiting for ${requestId}`);
       }
     }
   }
   debug(`pollForResult: TIMEOUT ${requestId} after ${timeout}ms (${iterations} polls, foreignResult=${sawForeignResult})`);
   return null;
+}
+
+let commandQueue = Promise.resolve();
+
+function exchangeCommand(
+  dir: string,
+  command: { requestId: string },
+  timeout: number,
+  interval: number,
+  cancelled?: () => boolean,
+): Promise<z.infer<typeof commandResultSchema> | null | false> {
+  const { requestId } = command;
+  const exchange = commandQueue.then(async () => {
+    if (cancelled?.()) { return null; }
+    const commandPath = path.join(dir, 'command.json');
+    if (!writeJsonFile(commandPath, command)) { return false as const; }
+    return pollForResult(path.join(dir, 'command-result.json'), commandResultSchema,
+      timeout, interval, requestId, cancelled);
+  });
+  commandQueue = exchange.then(() => undefined, () => undefined);
+  return exchange;
 }
 
 // ============================================================================
@@ -376,9 +450,7 @@ type BoardReferenceResolution =
  *   3. Must reside inside the extension directory (OPENBLINK_EXTENSION_DIR).
  */
 function resolveBoardReference(dir: string): BoardReferenceResolution {
-  const status = readJsonFile<{
-    board: { name: string; displayName: string; referencePath: string } | null;
-  }>(path.join(dir, 'status.json'));
+  const status = readJsonFile(path.join(dir, 'status.json'), boardStatusSchema);
 
   if (!status?.board) {
     // Informational, not a failure: an agent can guide the user to select a board.
@@ -435,17 +507,13 @@ async function performScan(
     timestamp: new Date().toISOString(),
   };
 
-  if (!writeJsonFile(path.join(dir, 'command.json'), command)) {
+  const result = await exchangeCommand(dir, command, scanTimeoutMs + 5000, 200,
+    () => isOperationCancelled(requestId));
+  if (result === false) {
     return { success: false, error: 'Failed to write scan command' };
   }
 
-  const resultPath = path.join(dir, 'command-result.json');
-  return pollForResult<{
-    requestId: string;
-    success: boolean;
-    devices?: ScannedDevice[];
-    error?: string;
-  }>(resultPath, scanTimeoutMs + 5000, 200, requestId, 'requestId', () => isOperationCancelled(requestId));
+  return result;
 }
 
 // ============================================================================
@@ -595,16 +663,8 @@ server.registerTool('build_and_blink', {
       const resultPath = path.join(dir, 'result.json');
       const timeout = customTimeout ?? 30_000;
 
-      const result = await pollForResult<{
-        requestId: string;
-        success: boolean;
-        compileTime?: number;
-        transferTime?: number;
-        programSize?: number;
-        error?: string;
-        errorCode?: ErrorCode;
-        compiledWithoutTransfer?: boolean;
-      }>(resultPath, timeout, 200, requestId, 'requestId', () => isOperationCancelled(requestId));
+      const result = await pollForResult(resultPath, buildResultSchema, timeout, 200, requestId,
+        () => isOperationCancelled(requestId));
 
       if (isOperationCancelled(requestId)) {
         return formatErrorResponse(
@@ -684,9 +744,7 @@ server.registerTool('get_device_info', {
 }, async () => {
     const dir = getIpcDir();
     debug(`get_device_info: reading status.json from ${dir}`);
-    const status = readJsonFile<{ connection: { state: string; deviceName: string | null; deviceId: string | null; mtu: number } }>(
-      path.join(dir, 'status.json'),
-    );
+    const status = readJsonFile(path.join(dir, 'status.json'), connectionStatusSchema);
 
     if (!status) {
       debug('get_device_info: status.json missing or unreadable');
@@ -806,16 +864,7 @@ server.registerTool('get_metrics', {
   },
 }, async () => {
     const dir = getIpcDir();
-    const status = readJsonFile<{
-      metrics: {
-        latest: { compileTime?: number; transferTime?: number; programSize?: number };
-        stats: {
-          compile: { min: number | null; avg: number | null; max: number | null };
-          transfer: { min: number | null; avg: number | null; max: number | null };
-          size: { min: number | null; avg: number | null; max: number | null };
-        };
-      };
-    }>(path.join(dir, 'status.json'));
+    const status = readJsonFile(path.join(dir, 'status.json'), metricsStatusSchema);
 
     if (!status) {
       return {
@@ -975,18 +1024,11 @@ server.registerTool('validate_ruby_code', {
         timestamp: new Date().toISOString(),
       };
 
-      if (!writeJsonFile(path.join(dir, 'command.json'), command)) {
+      const result = await exchangeCommand(dir, command, 15_000, 200,
+        () => isOperationCancelled(requestId));
+      if (result === false) {
         return formatErrorResponse(createError(ErrorCode.FILE_ACCESS_DENIED, 'Failed to write validation command'));
       }
-
-      // Poll for command result
-      const resultPath = path.join(dir, 'command-result.json');
-      const result = await pollForResult<{
-        requestId: string;
-        success: boolean;
-        error?: string;
-        diagnostics?: Array<{ line: number; column: number; message: string; severity: string }>;
-      }>(resultPath, 15_000, 200, requestId, 'requestId', () => isOperationCancelled(requestId));
 
       if (isOperationCancelled(requestId)) {
         return formatErrorResponse(createError(ErrorCode.OPERATION_CANCELLED, 'Validation was cancelled'));
@@ -1209,21 +1251,11 @@ server.registerTool('connect_device', {
         timestamp: new Date().toISOString(),
       };
 
-      if (!writeJsonFile(path.join(dir, 'command.json'), command)) {
+      const result = await exchangeCommand(dir, command, (customTimeout ?? 10000) + 5000, 200,
+        () => isOperationCancelled(requestId));
+      if (result === false) {
         return formatErrorResponse(createError(ErrorCode.FILE_ACCESS_DENIED, 'Failed to write connect command'));
       }
-
-      // Poll for command result
-      const resultPath = path.join(dir, 'command-result.json');
-      const timeout = (customTimeout ?? 10000) + 5000;
-
-      const result = await pollForResult<{
-        requestId: string;
-        success: boolean;
-        deviceName?: string;
-        mtu?: number;
-        error?: string;
-      }>(resultPath, timeout, 200, requestId, 'requestId', () => isOperationCancelled(requestId));
 
       if (isOperationCancelled(requestId)) {
         return formatErrorResponse(createError(ErrorCode.OPERATION_CANCELLED, 'Connection was cancelled'));
@@ -1295,17 +1327,10 @@ server.registerTool('disconnect_device', {
         timestamp: new Date().toISOString(),
       };
 
-      if (!writeJsonFile(path.join(dir, 'command.json'), command)) {
+      const result = await exchangeCommand(dir, command, 5000, 100);
+      if (result === false) {
         return formatErrorResponse(createError(ErrorCode.FILE_ACCESS_DENIED, 'Failed to write disconnect command'));
       }
-
-      // Poll for command result (short timeout for disconnect)
-      const resultPath = path.join(dir, 'command-result.json');
-      const result = await pollForResult<{
-        requestId: string;
-        success: boolean;
-        error?: string;
-      }>(resultPath, 5000, 100, requestId, 'requestId');
 
       if (result?.success) {
         return { content: [{ type: 'text' as const, text: 'Disconnected from device.' }] };
@@ -1365,17 +1390,11 @@ server.registerTool('soft_reset', {
         timestamp: new Date().toISOString(),
       };
 
-      if (!writeJsonFile(path.join(dir, 'command.json'), command)) {
+      const result = await exchangeCommand(dir, command, 10000, 100,
+        () => isOperationCancelled(requestId));
+      if (result === false) {
         return formatErrorResponse(createError(ErrorCode.FILE_ACCESS_DENIED, 'Failed to write reset command'));
       }
-
-      // Poll for command result
-      const resultPath = path.join(dir, 'command-result.json');
-      const result = await pollForResult<{
-        requestId: string;
-        success: boolean;
-        error?: string;
-      }>(resultPath, 10000, 100, requestId, 'requestId', () => isOperationCancelled(requestId));
 
       if (isOperationCancelled(requestId)) {
         return formatErrorResponse(createError(ErrorCode.OPERATION_CANCELLED, 'Reset was cancelled'));
@@ -1436,19 +1455,7 @@ server.registerTool('get_build_diagnostics', {
       return formatErrorResponse(createError(ErrorCode.NOT_INITIALIZED, 'Extension not initialized', msg));
     }
 
-    const diagnostics = readJsonFile<{
-      timestamp: string;
-      file: string;
-      success: boolean;
-      errors: Array<{
-        line: number;
-        column: number;
-        message: string;
-        severity: 'error' | 'warning';
-        code?: string;
-      }>;
-      suggestions?: string[];
-    }>(path.join(dir, 'build-diagnostics.json'));
+    const diagnostics = readJsonFile(path.join(dir, 'build-diagnostics.json'), buildDiagnosticsSchema);
 
     if (!diagnostics) {
       return {
@@ -1559,22 +1566,11 @@ server.registerTool('get_build_status', {
       return formatErrorResponse(createError(ErrorCode.NOT_INITIALIZED, 'Extension not initialized', msg));
     }
 
-    const status = readJsonFile<{
-      isBuilding: boolean;
-      lastBuild: {
-        requestId: string;
-        success: boolean;
-        timestamp: string;
-        file: string;
-      } | null;
-      queueLength: number;
-    }>(path.join(dir, 'build-status.json'));
+    const status = readJsonFile(path.join(dir, 'build-status.json'), buildStatusSchema);
 
     if (!status) {
       // Fallback to checking status.json for lastBuild
-      const basicStatus = readJsonFile<{ lastBuild: { success: boolean; timestamp: string } | null }>(
-        path.join(dir, 'status.json')
-      );
+      const basicStatus = readJsonFile(path.join(dir, 'status.json'), lastBuildStatusSchema);
 
       if (!basicStatus) {
         return {
@@ -1673,12 +1669,11 @@ server.registerTool('cancel_build', {
       timestamp: new Date().toISOString(),
     };
 
-    if (!writeJsonFile(path.join(dir, 'command.json'), command)) {
+    const wasCancelled = cancelOperation(toCancel);
+    const result = await exchangeCommand(dir, command, 5000, 100);
+    if (result === false && !wasCancelled) {
       return formatErrorResponse(createError(ErrorCode.FILE_ACCESS_DENIED, 'Failed to write cancel command'));
     }
-
-    // Cancel locally
-    const wasCancelled = cancelOperation(toCancel);
 
     if (wasCancelled) {
       return { content: [{ type: 'text' as const, text: `Cancelled build ${toCancel}.` }] };

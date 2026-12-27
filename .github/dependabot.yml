@@ -12,30 +12,22 @@ updates:
       - dependencies
       - npm
     ignore:
-      # Must stay pinned to the minimum VS Code API declared in engines.vscode.
+      # Keep the newest published API types that do not exceed engines.vscode.
       # Update manually only when engines.vscode is raised.
       - dependency-name: "@types/vscode"
       # Safeguard: never bump anything named "vscode". Note that Dependabot
       # only updates dependencies and never rewrites the engines field itself.
       - dependency-name: "vscode"
       # Must match the Node.js version of the VS Code extension host
-      # (Node 22 for VS Code 1.102+). Allow minor/patch updates within 22.x.
+      # (Node 24 for VS Code 1.123+). Allow minor/patch updates within 24.x.
       - dependency-name: "@types/node"
-        update-types:
-          - "version-update:semver-major"
-      # TypeScript 7 is the native (tsgo) compiler: the npm package only
-      # exposes unstable ./unstable/* API entry points, so ts-loader 9 and
-      # `tsc -p .` cannot consume it. Stay on 6.x until the toolchain story
-      # for bundlers is settled.
-      - dependency-name: "typescript"
         update-types:
           - "version-update:semver-major"
     groups:
       devDependencies:
         patterns:
           - "@types/*"
-          - "@typescript-eslint/*"
-          - "eslint*"
+          - "oxlint*"
           - "webpack*"
           - "ts-loader"
           - "typescript"

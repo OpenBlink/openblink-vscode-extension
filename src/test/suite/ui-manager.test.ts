@@ -49,6 +49,7 @@ suite('UI Manager Test Suite', () => {
     });
 
     test('should not overflow the stack on large arrays', () => {
+      // oxlint-disable-next-line unicorn/no-new-array
       const arr = new Array<number>(200000).fill(1);
       arr[123456] = 7;
       const stats = calculateStats(arr);

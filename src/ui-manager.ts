@@ -285,7 +285,6 @@ export class TasksTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
   private sourceFile = 'app.rb';
   private boardName = '';
   private slot = 2;
-  private connected = false;
 
   /** @brief Trigger a tree view refresh. */
   refresh(): void { this._onDidChangeTreeData.fire(); }
@@ -294,11 +293,10 @@ export class TasksTreeProvider implements vscode.TreeDataProvider<vscode.TreeIte
    * @brief Update displayed state and refresh the tree view.
    * @param opts  Partial set of properties to update.
    */
-  update(opts: { sourceFile?: string; boardName?: string; slot?: number; connected?: boolean }): void {
+  update(opts: { sourceFile?: string; boardName?: string; slot?: number }): void {
     if (opts.sourceFile !== undefined) { this.sourceFile = opts.sourceFile; }
     if (opts.boardName !== undefined) { this.boardName = opts.boardName; }
     if (opts.slot !== undefined) { this.slot = opts.slot; }
-    if (opts.connected !== undefined) { this.connected = opts.connected; }
     this.refresh();
   }
 
