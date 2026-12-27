@@ -249,8 +249,8 @@ export const BLE_CONSTANTS = {
   SCAN_GRACE_PERIOD: 2000,
   /** @brief Polling interval when waiting for a saved device during scan (ms). */
   DISCOVERY_POLL_INTERVAL: 200,
-  /** @brief Minimum usable MTU (DATA_HEADER_SIZE + 1) to guarantee at least 1 byte of payload. */
-  MIN_USABLE_MTU: 7,
+  /** @brief Minimum writable payload accommodating both Data and Program packets. */
+  MIN_USABLE_MTU: 8,
 };
 
 // ============================================================================

@@ -19,15 +19,15 @@
  *                       the most recent device console output (up to 100 lines).
  *   - `build-status.json` — Written by the extension on build lifecycle changes.
  *   - `build-diagnostics.json` — Written by the extension after each build.
- *   - `trigger.json` — Written by the MCP server to request a Build & Blink.
- *   - `result.json`  — Written by the extension after a triggered build
+ *   - `trigger-<id>.json` — Written by the MCP server to request a Build & Blink.
+ *   - `result-<id>.json`  — Written by the extension after a triggered build
  *                       completes so the MCP server can return the outcome.
- *   - `command.json` / `command-result.json` — MCP server ↔ extension
+ *   - `command-<id>.json` / `command-result-<id>.json` — MCP server ↔ extension
  *                       commands (scan, connect, disconnect, reset, validate, cancel).
  *
  * All write operations are guarded by the `openblink.mcp.enabled` setting.
  * When the setting is `false`, no files are written and the watchers for
- * `trigger.json` / `command.json` are disposed.
+ * build and command requests are disposed.
  *
  * Design notes:
  *   1. **Atomic writes**: all writes go through a temp file + `rename` so that
@@ -51,6 +51,7 @@ import * as vscode from 'vscode';
 import { ConnectionState, MetricsData, MetricsStats, getMcpStatusDebounce, getMcpConsoleDebounce } from './types';
 import { getConsoleLog, log } from './ui-manager';
 import { errorMessage } from './error-utils';
+import { resolveContainedFile } from './mcp-paths';
 
 // ============================================================================
 // Command Types
@@ -59,7 +60,7 @@ import { errorMessage } from './error-utils';
 /** @brief Supported command types for device operations */
 export type McpCommandType = 'scan' | 'connect' | 'disconnect' | 'reset' | 'cancel' | 'validate';
 
-/** @brief Shape of the `command.json` file for device operations */
+/** @brief Shape of a command request file */
 export interface McpCommand {
   /** @brief Command type */
   type: McpCommandType;
@@ -83,7 +84,7 @@ export interface McpCommand {
   timestamp: string;
 }
 
-/** @brief Shape of the `command-result.json` file */
+/** @brief Shape of a command result file */
 export interface McpCommandResult {
   /** @brief Unique request identifier matching the command */
   requestId: string;
@@ -234,7 +235,7 @@ async function writeTextAtomic(filePath: string, content: string): Promise<void>
 /**
  * @brief Chain of fire-and-forget IPC file writes.
  *
- * `result.json`, `command-result.json`, `build-status.json`, and
+ * build and command result files, `build-status.json`, and
  * `build-diagnostics.json` are single-slot files.  Serializing all writes
  * through one chain guarantees they land on disk in the order they were
  * issued, so a slow earlier write can never overwrite a newer one.
@@ -257,11 +258,7 @@ function enqueueIpcWrite(label: string, task: () => Promise<void>): void {
 }
 
 /**
- * @brief Chain serializing consumption of `trigger.json` / `command.json`.
- *
- * The fallback watcher (VS Code + `fs.watch`) can deliver several events
- * for one logical file write.  Running handlers one at a time keeps the
- * read-then-unlink consume pattern race-free and processes requests FIFO.
+ * @brief Serialize build and command dispatch so BLE operations do not overlap.
  */
 let consumeChain: Promise<void> = Promise.resolve();
 
@@ -415,40 +412,39 @@ interface FallbackWatcher {
  * event handler must be idempotent (our consume-then-unlink pattern is).
  *
  * @param dir       Absolute directory to watch.
- * @param filename  Exact filename to trigger on.
+ * @param pattern   Glob matching request filenames.
  * @param onEvent   Callback invoked on create/change.  May be called
  *                  multiple times for a single logical event; handler
  *                  must be idempotent.
  */
 function createFallbackWatcher(
   dir: string,
-  filename: string,
-  onEvent: () => void,
+  pattern: string,
+  onEvent: (filename: string) => void,
 ): FallbackWatcher {
   let vsWatcher: vscode.FileSystemWatcher | undefined;
   let fsWatcher: fs.FSWatcher | undefined;
 
   try {
-    const pattern = new vscode.RelativePattern(dir, filename);
-    vsWatcher = vscode.workspace.createFileSystemWatcher(pattern, false, false, true);
-    vsWatcher.onDidCreate(onEvent);
-    vsWatcher.onDidChange(onEvent);
+    vsWatcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(dir, pattern), false, false, true);
+    vsWatcher.onDidCreate(uri => onEvent(path.basename(uri.fsPath)));
+    vsWatcher.onDidChange(uri => onEvent(path.basename(uri.fsPath)));
   } catch (err) {
-    log(`[MCP] VS Code watcher failed for ${filename}: ${errorMessage(err)}`);
+    log(`[MCP] VS Code watcher failed for ${pattern}: ${errorMessage(err)}`);
   }
 
   try {
     fsWatcher = fs.watch(dir, { persistent: false }, (eventType, changed) => {
       if (!changed) { return; }
-      if (changed === filename && (eventType === 'rename' || eventType === 'change')) {
-        onEvent();
+      if (eventType === 'rename' || eventType === 'change') {
+        onEvent(changed);
       }
     });
     fsWatcher.on('error', (err) => {
-      log(`[MCP] fs.watch error for ${filename}: ${errorMessage(err)}`);
+      log(`[MCP] fs.watch error for ${pattern}: ${errorMessage(err)}`);
     });
   } catch (err) {
-    log(`[MCP] fs.watch setup failed for ${filename}: ${errorMessage(err)}`);
+    log(`[MCP] fs.watch setup failed for ${pattern}: ${errorMessage(err)}`);
   }
 
   return {
@@ -466,10 +462,10 @@ function createFallbackWatcher(
 /** @brief Current enabled state, mirroring `openblink.mcp.enabled`. */
 let enabled = true;
 
-/** @brief Fallback watcher (VS Code + fs.watch) for `trigger.json`. */
+/** @brief Fallback watcher for build requests. */
 let triggerWatcher: FallbackWatcher | undefined;
 
-/** @brief Fallback watcher (VS Code + fs.watch) for `command.json`. */
+/** @brief Fallback watcher for command requests. */
 let commandWatcher: FallbackWatcher | undefined;
 
 /** @brief Callback invoked when a build trigger is detected. */
@@ -743,7 +739,7 @@ async function flushConsole(): Promise<void> {
 // ============================================================================
 
 /**
- * @brief Shape of the `result.json` file written after a triggered build.
+ * @brief Shape of the result file written after a triggered build.
  */
 export interface McpBuildResult {
   /** @brief Unique request identifier matching the trigger that initiated this build. */
@@ -777,7 +773,7 @@ export function writeBuildResult(result: McpBuildResult): void {
   const dir = ensureDir();
   if (!dir) { return; }
   enqueueIpcWrite('writeBuildResult', async () => {
-    await writeJsonAtomic(path.join(dir, 'result.json'), result);
+    await writeJsonAtomic(path.join(dir, `result-${result.requestId}.json`), result);
     log(`[MCP] Build result written: ${result.success ? 'Success' : 'Failed'}${result.error ? ` (${result.error})` : ''}`);
   });
 }
@@ -787,7 +783,7 @@ export function writeBuildResult(result: McpBuildResult): void {
 // ============================================================================
 
 /**
- * @brief Shape of the `trigger.json` file written by the MCP server.
+ * @brief Shape of a build request file written by the MCP server.
  */
 export interface McpBuildTrigger {
   /** @brief Workspace-relative path of the .rb file to compile (defaults to openblink.sourceFile setting). */
@@ -797,7 +793,7 @@ export interface McpBuildTrigger {
 }
 
 /**
- * @brief Register the callback that is invoked when `trigger.json` is detected.
+ * @brief Register the callback for build requests.
  * @param callback  Async function receiving the resolved file path and request ID.
  */
 export function onBuildTrigger(callback: (filePath: string, requestId: string) => Promise<void>): void {
@@ -805,7 +801,7 @@ export function onBuildTrigger(callback: (filePath: string, requestId: string) =
 }
 
 /**
- * @brief Register the callback that is invoked when `command.json` is detected.
+ * @brief Register the callback for command requests.
  * @param callback  Async function receiving the parsed command object.
  */
 export function onCommand(callback: (command: McpCommand) => Promise<void>): void {
@@ -813,79 +809,25 @@ export function onCommand(callback: (command: McpCommand) => Promise<void>): voi
 }
 
 /**
- * @brief Start watching for `trigger.json` in the IPC directory.
- *
- * Uses {@link createFallbackWatcher} to combine VS Code's
- * `FileSystemWatcher` with Node's `fs.watch` — the former may miss events
- * on workspaceStorage paths (outside the workspace), so the latter
- * provides a redundant signal.  Both share the same idempotent handler:
- * read the trigger, remove it, and invoke the registered callback.
+ * @brief Watch for build requests in the IPC directory.
  */
 function startTriggerWatcher(): void {
   if (triggerWatcher) { return; }
-  const dir = ipcDir();
-  if (!dir) { return; }
-
-  ensureDir();
-  const triggerPath = path.join(dir, 'trigger.json');
-
-  const handleTrigger = async () => {
+  triggerWatcher = watchRequests<McpBuildTrigger>('trigger', async trigger => {
+    if (!onTriggerCallback) { return; }
     try {
-      // Best-effort consume: read the file and then remove it. Handlers run
-      // serialized on the consume chain, so if an earlier delivery already
-      // consumed the file, the read throws and we silently skip.
-      let raw: string;
-      try {
-        raw = await fs.promises.readFile(triggerPath, 'utf-8');
-        await fs.promises.unlink(triggerPath);
-      } catch {
-        return; // File already consumed or does not exist
-      }
-      let trigger: McpBuildTrigger;
-      try {
-        trigger = JSON.parse(raw);
-      } catch (err) {
-        log(`[MCP] Ignoring malformed trigger.json: ${errorMessage(err)}`);
-        return;
-      }
-      if (!trigger.requestId || typeof trigger.requestId !== 'string') {
-        log('[MCP] Ignoring trigger.json without requestId');
-        return;
-      }
-      if (!markRequestHandled(trigger.requestId)) {
-        log(`[MCP] Ignoring duplicate trigger delivery: ${trigger.requestId}`);
-        return;
-      }
-      if (onTriggerCallback) {
-        const ws = vscode.workspace.workspaceFolders?.[0];
-        const sourceFile = trigger.file
-          ?? vscode.workspace.getConfiguration('openblink').get<string>('sourceFile')
-          ?? 'app.rb';
-        const filePath = ws ? path.join(ws.uri.fsPath, sourceFile) : sourceFile;
-        // Guard against path traversal: resolved path must be inside the workspace tree.
-        // Uses path.relative to avoid platform-specific casing/separator issues with startsWith.
-        if (ws) {
-          const resolvedFile = path.resolve(filePath);
-          const resolvedWsRoot = path.resolve(ws.uri.fsPath);
-          const rel = path.relative(resolvedWsRoot, resolvedFile);
-          if (rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
-            log(`[MCP] Rejecting trigger with out-of-workspace path: ${trigger.file}`);
-            return;
-          }
-        }
-        await onTriggerCallback(filePath, trigger.requestId);
-      }
-    } catch (err) {
-      log(`[MCP] handleTrigger error: ${errorMessage(err)}`);
+      const ws = vscode.workspace.workspaceFolders?.[0];
+      if (!ws) { throw new Error('No workspace is open'); }
+      const sourceFile = trigger.file
+        ?? vscode.workspace.getConfiguration('openblink').get<string>('sourceFile')
+        ?? 'app.rb';
+      const root = ws.uri.fsPath;
+      const filePath = resolveContainedFile(root, path.join(root, sourceFile));
+      await onTriggerCallback(filePath, trigger.requestId);
+    } catch (error) {
+      writeBuildResult({ requestId: trigger.requestId, success: false, error: errorMessage(error) });
     }
-  };
-
-  triggerWatcher = createFallbackWatcher(dir, 'trigger.json', () => { enqueueConsume(handleTrigger); });
-
-  // Process any trigger.json that was written before the watcher started
-  if (fs.existsSync(triggerPath)) {
-    enqueueConsume(handleTrigger);
-  }
+  });
 }
 
 // ----------------------------------------------------------------------------
@@ -893,63 +835,59 @@ function startTriggerWatcher(): void {
 // ----------------------------------------------------------------------------
 
 /**
- * @brief Start watching for `command.json` in the IPC directory.
- *
- * Mirrors {@link startTriggerWatcher} but for device commands.  Uses the
- * same fallback-watcher strategy and idempotent consume-then-unlink
- * handler.
+ * @brief Watch for command requests in the IPC directory.
  */
 function startCommandWatcher(): void {
   if (commandWatcher) { return; }
-  const dir = ipcDir();
-  if (!dir) { return; }
+  commandWatcher = watchRequests<McpCommand>('command', async command => {
+    await onCommandCallback?.(command);
+  });
+}
 
-  ensureDir();
-  const commandPath = path.join(dir, 'command.json');
-  const claimedPath = path.join(dir, `command.processing.${process.pid}.json`);
-
-  const handleCommand = async () => {
-    try {
-      let raw: string;
+function watchRequests<T extends { requestId: string }>(
+  kind: 'trigger' | 'command',
+  dispatch: (request: T) => Promise<void>,
+): FallbackWatcher | undefined {
+  const dir = ensureDir();
+  if (!dir) { return undefined; }
+  const requestName = new RegExp(`^${kind}-([a-z]+_[a-f0-9-]+)\\.json$`);
+  let disposed = false;
+  const onEvent = (filename: string) => {
+    const match = requestName.exec(filename);
+    if (!match || disposed) { return; }
+    const requestId = match[1];
+    enqueueConsume(async () => {
+      if (disposed || !enabled) { return; }
+      const claimed = path.join(dir, `${filename}.processing.${process.pid}`);
       try {
-        await fs.promises.rename(commandPath, claimedPath);
-      } catch {
-        return; // File already consumed or does not exist
+        await fs.promises.rename(path.join(dir, filename), claimed);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          log(`[MCP] Cannot claim ${kind}: ${errorMessage(error)}`);
+        }
+        return;
       }
       try {
-        raw = await fs.promises.readFile(claimedPath, 'utf-8');
+        const request = JSON.parse(await fs.promises.readFile(claimed, 'utf-8')) as T | null;
+        if (request?.requestId === requestId && markRequestHandled(requestId)) {
+          await dispatch(request);
+        }
+      } catch (error) {
+        log(`[MCP] Cannot process ${kind}: ${errorMessage(error)}`);
       } finally {
-        await fs.promises.unlink(claimedPath).catch(() => undefined);
+        await fs.promises.unlink(claimed).catch(() => undefined);
       }
-      let command: McpCommand;
-      try {
-        command = JSON.parse(raw);
-      } catch (err) {
-        log(`[MCP] Ignoring malformed command.json: ${errorMessage(err)}`);
-        return;
-      }
-      if (!command.requestId || typeof command.requestId !== 'string') {
-        log('[MCP] Ignoring command.json without requestId');
-        return;
-      }
-      if (!markRequestHandled(command.requestId)) {
-        log(`[MCP] Ignoring duplicate command delivery: ${command.requestId}`);
-        return;
-      }
-      if (onCommandCallback) {
-        await onCommandCallback(command);
-      }
-    } catch (err) {
-      log(`[MCP] handleCommand error: ${errorMessage(err)}`);
-    }
+    });
   };
-
-  commandWatcher = createFallbackWatcher(dir, 'command.json', () => { enqueueConsume(handleCommand); });
-
-  // Process any command.json that was written before the watcher started
-  if (fs.existsSync(commandPath)) {
-    enqueueConsume(handleCommand);
-  }
+  const watcher = createFallbackWatcher(dir, `${kind}-*.json`, onEvent);
+  void fs.promises.readdir(dir).then(files => files.forEach(onEvent))
+    .catch(error => log(`[MCP] Cannot list ${kind} requests: ${errorMessage(error)}`));
+  return {
+    dispose() {
+      disposed = true;
+      watcher.dispose();
+    },
+  };
 }
 
 // ----------------------------------------------------------------------------
@@ -968,7 +906,7 @@ export function writeCommandResult(result: McpCommandResult): void {
   const dir = ensureDir();
   if (!dir) { return; }
   enqueueIpcWrite('writeCommandResult', async () => {
-    await writeJsonAtomic(path.join(dir, 'command-result.json'), result);
+    await writeJsonAtomic(path.join(dir, `command-result-${result.requestId}.json`), result);
   });
 }
 

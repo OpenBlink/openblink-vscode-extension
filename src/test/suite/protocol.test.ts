@@ -134,6 +134,14 @@ suite('Protocol Test Suite', () => {
       );
     });
 
+    test('rejects invalid writable payload sizes before the first write', async () => {
+      const { characteristic, writes } = createMockCharacteristic();
+      for (const mtu of [7, 7.5, NaN]) {
+        await assert.rejects(sendFirmware(characteristic, new Uint8Array([1]), 1, mtu), /MTU/);
+      }
+      assert.deepStrictEqual(writes, []);
+    });
+
     test('should not write anything when validation fails', async () => {
       const { characteristic, writes } = createMockCharacteristic();
       await assert.rejects(sendFirmware(characteristic, new Uint8Array([]), 1, MTU));
@@ -213,16 +221,16 @@ suite('Protocol Test Suite', () => {
       assert.strictEqual(writes[0].data.readUInt16LE(4), payloadSize);
     });
 
-    test('should handle single-byte payloads at minimum usable MTU', async () => {
+    test('should fit all required packets at minimum usable MTU', async () => {
       const { characteristic, writes } = createMockCharacteristic();
-      const content = new Uint8Array([0x11, 0x22]);
+      const content = new Uint8Array([0x11, 0x22, 0x33]);
 
       await sendFirmware(characteristic, content, 1, BLE_CONSTANTS.MIN_USABLE_MTU);
 
-      // 1 byte per chunk => 2 Data chunks + Program + Load
       assert.strictEqual(writes.length, 4);
-      assert.strictEqual(writes[0].data.readUInt16LE(4), 1);
-      assert.strictEqual(writes[1].data.readUInt16LE(2), 1); // second chunk offset
+      assert.strictEqual(writes[0].data.readUInt16LE(4), 2);
+      assert.strictEqual(writes[1].data.readUInt16LE(2), 2);
+      assert.ok(writes.every(write => write.data.length <= BLE_CONSTANTS.MIN_USABLE_MTU));
     });
 
     test('should use write-without-response when the characteristic supports it', async () => {

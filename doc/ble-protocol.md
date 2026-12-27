@@ -130,7 +130,7 @@ sequenceDiagram
 1. Try `gatt.requestMTU(512)` if available
 2. Fallback: Read `Negotiated MTU Characteristic` (uint16, little-endian), subtract 3
 3. Final fallback: Use default MTU of 20 bytes
-4. **Floor check**: If the result is below `MIN_USABLE_MTU` (7), fall back to the default MTU of 20 to guarantee at least 1 byte of payload per data packet
+4. **Transfer validation**: The writable payload must be an integer of at least 8 bytes, enough for the Program header. An invalid reported limit is rejected before any packet is written; the configured default is used only when negotiation cannot provide a limit.
 
 Data payload size per chunk = `negotiatedMTU - 6`.
 

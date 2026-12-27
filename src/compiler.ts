@@ -4,11 +4,10 @@
  */
 
 import * as fs from 'fs/promises';
+import { createRequire } from 'node:module';
 import * as vscode from 'vscode';
 import * as l10n from '@vscode/l10n';
 import { CompileResult, CreateMrbcFactory, EmscriptenModule } from './types';
-
-declare const __non_webpack_require__: typeof require | undefined;
 
 /** @brief Cached Emscripten module instance. Initialized once by {@link initCompiler}. */
 let mrbcModule: EmscriptenModule | null = null;
@@ -39,8 +38,7 @@ export function initCompiler(extensionUri: vscode.Uri): Promise<void> {
     const mrbcWasmPath = vscode.Uri.joinPath(extensionUri, 'out', 'mrbc.wasm').fsPath;
 
     const wasmBinary = await fs.readFile(mrbcWasmPath);
-    // Use __non_webpack_require__ to bypass webpack's static analysis for dynamic WASM module loading
-    const dynamicRequire = typeof __non_webpack_require__ !== 'undefined' ? __non_webpack_require__ : require;
+    const dynamicRequire = createRequire(mrbcJsPath);
     const createMrbc: CreateMrbcFactory = dynamicRequire(mrbcJsPath);
 
     mrbcModule = await createMrbc({
