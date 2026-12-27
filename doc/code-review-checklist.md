@@ -145,9 +145,9 @@ Copy the tables into a GitHub Issue or PR comment. Fill the **Status** column:
 | ID | Priority | Check | Details | Key Files | Verification | Status |
 |----|----------|-------|---------|-----------|--------------|--------|
 | RDO-01 | Medium | Module decomposition | Single-responsibility modules. Entry point orchestrates; each module testable in isolation. No circular imports. | `src/` directory | 🤖 Analyze import graph; detect circular dependencies | |
-| RDO-02 | Low | Naming conventions | PascalCase: types/classes/interfaces. camelCase: variables/functions. UPPER_SNAKE_CASE: constants. `_` prefix: private/unused. | All `src/*.ts` | 🤖 Run ESLint `@typescript-eslint/naming-convention` rule | |
+| RDO-02 | Low | Naming conventions | PascalCase: types/classes/interfaces. camelCase: variables/functions. UPPER_SNAKE_CASE: constants. `_` prefix: private/unused. | All `src/*.ts` | Review names manually | |
 | RDO-03 | Medium | TypeScript strict mode | `strict: true` in tsconfig.json. (See also TYP-01) | `tsconfig.json` | 🤖 Verify `strict: true` flag | |
-| RDO-04 | Low | ESLint rules | `curly`, `eqeqeq`, `prefer-const`, `no-throw-literal`, naming conventions, no-unused-vars. | `eslint.config.js` | Run `npm run lint` with zero warnings/errors | |
+| RDO-04 | Low | Oxlint rules | Type-aware checking, `eqeqeq`, `prefer-const`, `no-throw-literal`, no-unused-vars. | `.oxlintrc.json` | Run `npm run lint` with zero warnings/errors | |
 | RDO-05 | Medium | JSDoc comments | All exported functions, classes, interfaces documented. Internal helpers have at least `@brief`. | All `src/*.ts` | 🤖 Grep for exported functions without JSDoc | |
 | RDO-06 | Low | SPDX headers | All `.ts` source files start with `SPDX-License-Identifier` and `SPDX-FileCopyrightText`. (See also LIC-02) | All `src/*.ts` | 🤖 Grep for missing SPDX headers | |
 | RDO-07 | Low | Structured logging | All output channel messages prefixed with `[CATEGORY]` tags. Machine-parseable for AI agents. (See also ERR-04) | `extension.ts`, `ui-manager.ts` | 🤖 Grep for log calls without `[TAG]` prefix | |

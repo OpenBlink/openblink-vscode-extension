@@ -5,7 +5,8 @@
 
 import * as assert from 'assert';
 import * as vscode from 'vscode';
-import { parseDiagnostics } from '../../compiler';
+import { resolve } from 'node:path';
+import { compile, initCompiler, parseDiagnostics } from '../../compiler';
 
 /**
  * @brief Unit tests for {@link parseDiagnostics}.
@@ -16,6 +17,24 @@ import { parseDiagnostics } from '../../compiler';
  */
 suite('Compiler Test Suite', () => {
   const uri = vscode.Uri.file('/tmp/test.rb');
+
+  test('compiles RITE0400 bytecode and recovers from a syntax error', async () => {
+    await initCompiler(vscode.Uri.file(resolve(__dirname, '../../..')));
+    const good = compile('puts 42');
+    assert.ok(good.success && good.bytecode);
+    assert.strictEqual(Buffer.from(good.bytecode.subarray(0, 8)).toString(), 'RITE0400');
+    assert.strictEqual(good.size, good.bytecode.length);
+
+    const stderr: string[] = [];
+    const bad = compile('puts(', undefined, line => stderr.push(line));
+    assert.strictEqual(bad.success, false);
+    assert.strictEqual(bad.bytecode, undefined);
+    assert.match(stderr.join('\n'), /syntax error/i);
+
+    const retry = compile('puts 42');
+    assert.ok(retry.success);
+    assert.deepStrictEqual(retry.bytecode, good.bytecode);
+  });
 
   suite('parseDiagnostics', () => {
     test('should return no diagnostics for empty output', () => {

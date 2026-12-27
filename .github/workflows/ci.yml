@@ -24,18 +24,18 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26
+          node-version: 24
           check-latest: true
           cache: npm
-      # 'node26' must match node-version above: native binding ABI differs per major.
+      # 'node24' must match node-version above: native binding ABI differs per major.
       - name: Restore node_modules
         id: cache-node-modules
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: node_modules
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node26-${{ hashFiles('package-lock.json') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('package-lock.json') }}
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
@@ -44,7 +44,7 @@ jobs:
       - name: Verify lockfile matches package.json
         if: steps.cache-node-modules.outputs.cache-hit == 'true'
         run: npm ci --ignore-scripts --dry-run
-      - name: ESLint
+      - name: Oxlint
         run: npm run lint
       - name: TypeScript typecheck
         run: npx tsc --noEmit -p .
@@ -68,22 +68,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26
+          node-version: 24
           check-latest: true
           cache: npm
       - name: Configure Windows native build
         if: runner.os == 'Windows'
         shell: pwsh
         run: echo "CL=/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS" >> $env:GITHUB_ENV
-      # 'node26' must match node-version above: native binding ABI differs per major.
+      # 'node24' must match node-version above: native binding ABI differs per major.
       - name: Restore node_modules
         id: cache-node-modules
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: node_modules
-          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node26-${{ hashFiles('package-lock.json') }}
+          key: node-modules-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('package-lock.json') }}
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
         run: npm ci
@@ -108,10 +108,10 @@ jobs:
         run: |
           echo "bluetooth-hci-socket native binding:"
           ls -la node_modules/@abandonware/bluetooth-hci-socket/build/Release/bluetooth_hci_socket.node
-      - name: Build
-        run: npm run compile
       - name: Compile tests
         run: npm run compile-tests
+      - name: Build
+        run: npm run compile
       - name: Test (Linux)
         if: runner.os == 'Linux'
         run: xvfb-run -a npx vscode-test

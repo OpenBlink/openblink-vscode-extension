@@ -6,8 +6,8 @@ Thank you for your interest in contributing to the OpenBlink VSCode Extension!
 
 ### Prerequisites
 
-- Node.js `^22.22.2 || ^24.15.0 || >=26.0.0` (use Node.js 26 to match CI)
-- VS Code 1.96.0+
+- Node.js 24.15.0 or newer within the Node.js 24 LTS line (CI uses Node.js 24)
+- VS Code 1.123.0+
 - Git
 
 ### Setup
@@ -40,6 +40,8 @@ npm run package      # Create .vsix file
 ```
 
 ### Linting
+
+The project uses TypeScript 7.1 and runs Oxlint with type-aware rules.
 
 ```bash
 npm run lint

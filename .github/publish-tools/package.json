@@ -3,6 +3,11 @@
   "private": true,
   "dependencies": {
     "@vscode/vsce": "4.1.1",
-    "ovsx": "1.4.0"
+    "ovsx": "1.5.0"
+  },
+  "overrides": {
+    "@vscode/vsce": {
+      "minimatch": "^11.0.27"
+    }
   }
 }
